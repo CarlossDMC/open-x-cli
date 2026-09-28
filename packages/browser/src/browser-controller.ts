@@ -1,7 +1,7 @@
 import { access, mkdir } from "node:fs/promises";
 import type { ErrorCode, Notification, Result, Tweet } from "@open-x/shared";
 import { normalizeCreateTweet, normalizeNotifications, normalizeTimeline } from "@open-x/shared";
-import { chromium, type BrowserContext, type Cookie, type Page, type Response } from "playwright";
+import { chromium, type BrowserContext, type Cookie, type Locator, type Page, type Response } from "playwright";
 import { launchProfileContext, openProfilePage, profilePageReady, resolveBrowserProfile, type BrowserProfile } from "./profile.js";
 import { selectors } from "./selectors.js";
 
@@ -22,12 +22,24 @@ export interface ExportedCookie {
   sameSite?: string | null;
 }
 
+export type SearchSort = "top" | "latest";
+
+/** X search page URL; "top" is X's default ranking and "latest" is the reverse-chronological tab. */
+export function searchUrl(query: string, sort: SearchSort): string {
+  return `https://x.com/search?q=${encodeURIComponent(query)}&src=typed_query${sort === "latest" ? "&f=live" : ""}`;
+}
+
+export function replyIntentUrl(tweetId: string): string {
+  return `https://x.com/intent/post?in_reply_to=${encodeURIComponent(tweetId)}`;
+}
+
 export interface BrowserDriver {
   start(): Promise<void>;
   stop(): Promise<void>;
   status(): Promise<{ browserRunning: boolean; loggedIn: boolean | null; headless: boolean }>;
   timeline(count: number): Promise<Tweet[]>;
   notifications(count: number, mentionsOnly: boolean): Promise<Notification[]>;
+  search(query: string, count: number, sort: SearchSort): Promise<Tweet[]>;
   post(id: string, text: string, mediaPaths: string[], dryRun: boolean): Promise<Result>;
   reply(id: string, tweetId: string, text: string, mediaPaths: string[], dryRun: boolean): Promise<Result>;
 }
@@ -42,6 +54,23 @@ function operationMatches(response: Response, operation: string): boolean {
   const url = response.url();
   const operationName = url.match(/\/graphql\/[^/]+\/([^/?]+)/)?.[1];
   return operationName === operation || (operation === "HomeTimeline" && operationName === "HomeLatestTimeline");
+}
+
+async function composerText(composer: Locator): Promise<string> {
+  return (await composer.innerText()).replaceAll("\r\n", "\n").replace(/\n$/, "");
+}
+
+/** Waits until the composer shows the expected text on two consecutive reads, or returns the last text seen. */
+async function settledComposerText(composer: Locator, expected: string, timeoutMs = 5_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  let previous: string | undefined;
+  for (;;) {
+    const current = await composerText(composer);
+    if (current === expected && previous === expected) return current;
+    if (Date.now() >= deadline) return current;
+    previous = current;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
 }
 
 async function waitForPayload(payloads: unknown[], start: number, timeoutMs: number): Promise<boolean> {
@@ -113,19 +142,30 @@ export class BrowserController implements BrowserDriver {
     );
   }
 
+  async search(query: string, count: number, sort: SearchSort): Promise<Tweet[]> {
+    return this.readResponses(searchUrl(query, sort), "SearchTimeline", count, normalizeTimeline);
+  }
+
   async post(id: string, text: string, mediaPaths: string[], dryRun: boolean): Promise<Result> {
     const page = await this.getPage();
     await page.goto("https://x.com/compose/post", { waitUntil: "domcontentloaded" });
-    return this.write(page, id, text, mediaPaths, dryRun);
+    return this.write(page, page.locator("body"), id, text, mediaPaths, dryRun);
   }
 
   async reply(id: string, tweetId: string, text: string, mediaPaths: string[], dryRun: boolean): Promise<Result> {
     const page = await this.getPage();
-    await page.goto(`https://x.com/i/status/${tweetId}`, { waitUntil: "domcontentloaded" });
+    // The intent URL binds the composer to this exact tweet. Clicking a reply button on the status page is ambiguous,
+    // because X renders the parent tweets of a conversation above the target.
+    await page.goto(replyIntentUrl(tweetId), { waitUntil: "domcontentloaded" });
     await this.requireLoggedIn(page);
-    const reply = page.locator(selectors.replyButton).first();
-    await reply.click();
-    return this.write(page, id, text, mediaPaths, dryRun, tweetId);
+    // The page also keeps an inline composer behind the modal; only the modal is bound to in_reply_to.
+    const dialog = page.locator(selectors.dialog).filter({ has: page.locator(selectors.composer) }).first();
+    try {
+      await dialog.getByText(selectors.replyContext).first().waitFor({ state: "visible", timeout: 20_000 });
+    } catch {
+      throw new BrowserAutomationError("SELECTOR_NOT_FOUND", "X did not open a reply composer for this tweet; nothing was published", { tweet_id: tweetId });
+    }
+    return this.write(page, dialog, id, text, mediaPaths, dryRun, tweetId);
   }
 
   private async getPage(): Promise<Page> {
@@ -190,25 +230,31 @@ export class BrowserController implements BrowserDriver {
     }
   }
 
-  private async write(page: Page, id: string, text: string, mediaPaths: string[], dryRun: boolean, inReplyTo?: string): Promise<Result> {
+  /** Fills, verifies and submits the composer inside scope, so a page with several composers cannot publish through the wrong one. */
+  private async write(page: Page, scope: Locator, id: string, text: string, mediaPaths: string[], dryRun: boolean, inReplyTo?: string): Promise<Result> {
     await this.requireLoggedIn(page);
-    const composer = page.locator(selectors.composer).first();
-    try {
-      await composer.fill(text);
-    } catch (error) {
-      throw new BrowserAutomationError("SELECTOR_NOT_FOUND", `Unable to fill the X composer: ${error instanceof Error ? error.message : String(error)}`);
+    const composer = scope.locator(selectors.composer).first();
+    let actual = "";
+    // The composer can re-mount right after navigation and drop freshly typed text, so refill once if it comes back empty.
+    for (let attempt = 0; attempt < 2 && actual !== text; attempt += 1) {
+      try {
+        await composer.fill(text);
+      } catch (error) {
+        throw new BrowserAutomationError("SELECTOR_NOT_FOUND", `Unable to fill the X composer: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      actual = await settledComposerText(composer, text);
+      if (actual !== "") break;
     }
-    const actual = (await composer.innerText()).replaceAll("\r\n", "\n").replace(/\n$/, "");
     if (actual !== text) {
       await composer.fill("");
-      throw new BrowserAutomationError("X_ERROR", "Composer text diverged from the requested text; publication was cancelled");
+      throw new BrowserAutomationError("X_ERROR", "Composer text diverged from the requested text; publication was cancelled", { expected: text, actual });
     }
     if (dryRun) {
       await composer.fill("");
       return { id, ok: true, data: { validated: true } };
     }
-    if (mediaPaths.length > 0) await page.locator(selectors.fileInput).first().setInputFiles(mediaPaths);
-    const button = page.locator(selectors.postButton).first();
+    if (mediaPaths.length > 0) await scope.locator(selectors.fileInput).first().setInputFiles(mediaPaths);
+    const button = scope.locator(selectors.postButton).first();
     try {
       await button.waitFor({ state: "visible", timeout: mediaPaths.length > 0 ? 120_000 : 30_000 });
       const responsePromise = page.waitForResponse((response) => operationMatches(response, "CreateTweet"), { timeout: 60_000 });
@@ -217,15 +263,24 @@ export class BrowserController implements BrowserDriver {
       const payload: unknown = await response.json();
       const created = normalizeCreateTweet(payload);
       if ("error" in created) throw new BrowserAutomationError("X_ERROR", created.error);
-      const tweet = normalizeTimeline(payload).find((value) => value.id === created.id) ?? {
+      const confirmed = normalizeTimeline(payload).find((value) => value.id === created.id);
+      if (inReplyTo && confirmed && confirmed.in_reply_to !== inReplyTo) {
+        throw new BrowserAutomationError("X_ERROR", "The reply was published, but X attached it to a different tweet", {
+          outcome: "published",
+          tweet: confirmed,
+          expected_in_reply_to: inReplyTo,
+          actual_in_reply_to: confirmed.in_reply_to ?? null
+        });
+      }
+      // Without X's confirmation, in_reply_to is left out rather than assumed.
+      const tweet = confirmed ?? {
         id: created.id,
         url: `https://x.com/i/status/${created.id}`,
         author: { handle: "unknown", name: "unknown" },
         text,
         created_at: new Date().toISOString(),
         media: [],
-        metrics: { likes: 0, reposts: 0, replies: 0, views: 0 },
-        ...(inReplyTo ? { in_reply_to: inReplyTo } : {})
+        metrics: { likes: 0, reposts: 0, replies: 0, views: 0 }
       };
       return { id, ok: true, data: { tweet } };
     } catch (error) {

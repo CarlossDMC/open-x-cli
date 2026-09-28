@@ -178,6 +178,8 @@ export class DaemonServer {
         return ResultSchema.parse({ id: command.id, ok: true, data: { tweets: await this.browser.timeline(command.count) } });
       case "notifications":
         return ResultSchema.parse({ id: command.id, ok: true, data: { notifications: await this.browser.notifications(command.count, command.mentionsOnly) } });
+      case "search":
+        return ResultSchema.parse({ id: command.id, ok: true, data: { tweets: await this.browser.search(command.query, command.count, command.sort) } });
       case "post": {
         const media = await prepareMedia(command.mediaPaths);
         return this.browser.post(command.id, command.text, media.map((item) => item.path), command.dryRun);

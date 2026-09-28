@@ -6,9 +6,14 @@ export interface Size {
 }
 
 /** A complete description of how Chromium should present itself. Every launch in the project is built from one. */
+export type HeadlessMode = "new" | "shell";
+
 export interface BrowserProfile {
   name: string;
-  /** Full User-Agent string. When omitted, Chromium's native User-Agent is kept. */
+  /**
+   * Full User-Agent string. When omitted, the User-Agent headed Chromium reports natively is used in both modes,
+   * so headless sessions do not expose the HeadlessChrome token (see resolveLaunchProfile).
+   */
   userAgent?: string;
   /** Value exposed as navigator.platform, e.g. "Win32", "MacIntel", "Linux x86_64". Native when omitted. */
   platform?: string;
@@ -25,6 +30,11 @@ export interface BrowserProfile {
   permissions: string[];
   /** Extra Chromium command-line switches. */
   args: string[];
+  /**
+   * "new" runs headless sessions on the full Chromium binary (Playwright's "chromium" channel), which behaves like headed
+   * Chromium. "shell" uses the lighter chromium-headless-shell build, which lacks the PDF viewer and reports HeadlessChrome brands.
+   */
+  headlessMode: HeadlessMode;
 }
 
 export type BrowserProfileOverrides = {
@@ -52,7 +62,8 @@ export const defaultBrowserProfile: Readonly<BrowserProfile> = Object.freeze({
   screen: { width: 1920, height: 1080 },
   deviceScaleFactor: 1,
   permissions: [],
-  args: []
+  args: [],
+  headlessMode: "new"
 });
 
 /** Switches owned by profile fields; setting them through args would contradict the profile. */
@@ -130,6 +141,7 @@ export function validateBrowserProfile(profile: BrowserProfile): ProfileIssue[] 
     error("viewport", `viewport ${profile.viewport.width}x${profile.viewport.height} does not fit inside screen ${profile.screen.width}x${profile.screen.height}`);
   }
   if (!(profile.deviceScaleFactor > 0 && profile.deviceScaleFactor <= 5)) error("deviceScaleFactor", "must be greater than 0 and at most 5");
+  if (profile.headlessMode !== "new" && profile.headlessMode !== "shell") error("headlessMode", "must be \"new\" or \"shell\"");
 
   if (profile.userAgent !== undefined) {
     if (!profile.userAgent.trim()) error("userAgent", "cannot be empty");
@@ -191,57 +203,90 @@ export function buildContextOptions(profile: BrowserProfile): BrowserContextOpti
   };
 }
 
+/** Playwright's channel for a profile: "chromium" selects the full binary, whose headless mode matches headed Chromium. */
+export function launchChannel(profile: BrowserProfile): string | undefined {
+  return profile.headlessMode === "new" ? "chromium" : undefined;
+}
+
 /** Options for chromium.launchPersistentContext, the only launch path used by the project. */
 export function buildLaunchOptions(profile: BrowserProfile, options: { headless: boolean }): LaunchOptions & BrowserContextOptions {
-  return { headless: options.headless, args: buildLaunchArgs(profile), ...buildContextOptions(profile) };
+  const channel = launchChannel(profile);
+  return { headless: options.headless, ...(channel ? { channel } : {}), args: buildLaunchArgs(profile), ...buildContextOptions(profile) };
 }
 
-/** Page-level emulation is only needed for values Playwright's context options cannot express. */
+/**
+ * Page-level emulation is only needed for values Playwright's context options cannot express.
+ * The User-Agent and its client hints are handled by the context's userAgent option for pages, workers and HTTP alike.
+ */
 export function needsPageOverride(profile: BrowserProfile): boolean {
-  return profile.platform !== undefined || profile.languages.length > 1 || profile.userAgent !== undefined;
+  return profile.platform !== undefined || profile.languages.length > 1;
 }
 
-function userAgentDataPlatform(platform: string): string {
-  switch (navigatorPlatformFamily(platform)) {
-    case "windows": return "Windows";
-    case "mac": return "macOS";
-    case "chromeos": return "Chrome OS";
-    case "linux": return /Android/.test(platform) ? "Android" : "Linux";
-    default: return "";
+/** The User-Agent headed Chromium reports: no HeadlessChrome token and the reduced MAJOR.0.0.0 version. */
+export function headedUserAgent(nativeUserAgent: string): string {
+  return nativeUserAgent.replace(/HeadlessChrome\/(\d+)[\d.]*/, "Chrome/$1.0.0.0");
+}
+
+const nativeUserAgents = new Map<string, Promise<string>>();
+
+/** Reads the engine's own User-Agent from a short-lived headless browser; the result is cached per channel. */
+export async function nativeUserAgent(profile: BrowserProfile): Promise<string> {
+  const channel = launchChannel(profile);
+  const key = `${channel ?? "default"}:${chromium.executablePath()}`;
+  let pending = nativeUserAgents.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const browser = await chromium.launch({ headless: true, ...(channel ? { channel } : {}) });
+      try {
+        const session = await browser.newBrowserCDPSession();
+        return (await session.send("Browser.getVersion")).userAgent;
+      } finally {
+        await browser.close();
+      }
+    })();
+    pending.catch(() => nativeUserAgents.delete(key));
+    nativeUserAgents.set(key, pending);
   }
+  return pending;
 }
 
-/** Mirrors the CDP Emulation.UserAgentMetadata type, which Playwright does not re-export. */
+/**
+ * Fills in launch-time values so headed and headless sessions get identical options.
+ * Without a configured userAgent, both modes use the User-Agent headed Chromium reports natively.
+ */
+export async function resolveLaunchProfile(profile: BrowserProfile): Promise<BrowserProfile> {
+  if (profile.userAgent !== undefined) return profile;
+  return { ...profile, userAgent: headedUserAgent(await nativeUserAgent(profile)) };
+}
+
+/** Mirrors the CDP Emulation.UserAgentMetadata fields Playwright sends; Chromium fills brands and full versions itself. */
 export interface UserAgentMetadata {
-  brands: { brand: string; version: string }[];
-  fullVersionList: { brand: string; version: string }[];
-  fullVersion: string;
   platform: string;
   platformVersion: string;
   architecture: string;
   model: string;
   mobile: boolean;
-  bitness: string;
-  wow64: boolean;
 }
 
-/** Client-hint metadata matching the User-Agent; without it Chromium empties navigator.userAgentData. */
-export function userAgentMetadata(userAgent: string, platform: string): UserAgentMetadata | undefined {
-  const version = chromeVersionFromUserAgent(userAgent);
-  if (!version) return undefined;
-  const brand = userAgent.includes("HeadlessChrome/") ? "HeadlessChrome" : "Chromium";
-  return {
-    brands: [{ brand, version: version.major }, { brand: "Not_A Brand", version: "8" }, ...(brand === "Chromium" ? [] : [{ brand: "Chromium", version: version.major }])],
-    fullVersionList: [{ brand, version: version.full }, { brand: "Not_A Brand", version: "8.0.0.0" }],
-    fullVersion: version.full,
-    platform: userAgentDataPlatform(platform),
-    platformVersion: "",
-    architecture: /arm|aarch64/i.test(platform) ? "arm" : "x86",
-    model: "",
-    mobile: /Android|iPhone|iPad/.test(userAgent),
-    bitness: "64",
-    wow64: false
-  };
+/**
+ * The same derivation Playwright applies to its userAgent option, so a page-level override does not change
+ * navigator.userAgentData or the Sec-CH-UA headers compared with pages that only have the context option.
+ */
+export function userAgentMetadata(userAgent: string): UserAgentMetadata {
+  const metadata: UserAgentMetadata = { mobile: false, model: "", architecture: "x86", platform: "Windows", platformVersion: "" };
+  const android = userAgent.match(/Android (\d+(\.\d+)?(\.\d+)?)/);
+  const iPhone = userAgent.match(/iPhone OS (\d+(_\d+)?)/);
+  const iPad = userAgent.match(/iPad; CPU OS (\d+(_\d+)?)/);
+  const macOS = userAgent.match(/Mac OS X (\d+(_\d+)?(_\d+)?)/);
+  const windows = userAgent.match(/Windows\D+(\d+(\.\d+)?(\.\d+)?)/);
+  if (android?.[1]) Object.assign(metadata, { platform: "Android", platformVersion: android[1], architecture: "arm" });
+  else if (iPhone?.[1]) Object.assign(metadata, { platform: "iOS", platformVersion: iPhone[1], architecture: "arm" });
+  else if (iPad?.[1]) Object.assign(metadata, { platform: "iOS", platformVersion: iPad[1], architecture: "arm" });
+  else if (macOS?.[1]) Object.assign(metadata, { platform: "macOS", platformVersion: macOS[1], architecture: userAgent.includes("Intel") ? "x86" : "arm" });
+  else if (windows?.[1]) Object.assign(metadata, { platform: "Windows", platformVersion: windows[1] });
+  else if (/linux/i.test(userAgent)) metadata.platform = "Linux";
+  if (userAgent.includes("ARM")) metadata.architecture = "arm";
+  return metadata;
 }
 
 const pageOverrides = new WeakMap<Page, Promise<void>>();
@@ -250,14 +295,13 @@ async function overridePage(page: Page, profile: BrowserProfile): Promise<void> 
   let session: CDPSession;
   try { session = await page.context().newCDPSession(page); } catch { return; }
   try {
-    const nativeUserAgent = profile.userAgent ?? (await session.send("Browser.getVersion")).userAgent;
+    const userAgent = profile.userAgent ?? (await session.send("Browser.getVersion")).userAgent;
     const platform = profile.platform ?? await page.evaluate(() => navigator.platform).catch(() => "");
-    const metadata = userAgentMetadata(nativeUserAgent, platform);
     await session.send("Emulation.setUserAgentOverride", {
-      userAgent: nativeUserAgent,
+      userAgent,
       acceptLanguage: profile.languages.join(","),
       platform,
-      ...(metadata ? { userAgentMetadata: metadata } : {})
+      userAgentMetadata: userAgentMetadata(userAgent)
     });
   } catch {
     // The page may close before the override lands; there is nothing left to configure.
@@ -281,8 +325,9 @@ export async function profilePageReady(page: Page): Promise<void> {
 
 /** The single entry point for launching Chromium with a profile applied. */
 export async function launchProfileContext(userDataDir: string, profile: BrowserProfile, options: { headless: boolean }): Promise<BrowserContext> {
-  const context = await chromium.launchPersistentContext(userDataDir, buildLaunchOptions(profile, options));
-  applyProfileToContext(context, profile);
+  const resolved = await resolveLaunchProfile(profile);
+  const context = await chromium.launchPersistentContext(userDataDir, buildLaunchOptions(resolved, options));
+  applyProfileToContext(context, resolved);
   return context;
 }
 

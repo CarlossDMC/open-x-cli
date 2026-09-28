@@ -19,7 +19,8 @@ const BrowserProfileSchema = z.object({
   deviceScaleFactor: z.number().positive().max(5).optional(),
   webgl: z.object({ vendor: z.string().optional(), renderer: z.string().optional() }).strict().optional(),
   permissions: z.array(z.string().min(1)).optional(),
-  args: z.array(z.string().startsWith("--")).optional()
+  args: z.array(z.string().startsWith("--")).optional(),
+  headlessMode: z.enum(["new", "shell"]).optional()
 }).strict();
 
 const EventsSchema = z.object({

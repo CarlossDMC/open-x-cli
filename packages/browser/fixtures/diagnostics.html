@@ -34,8 +34,41 @@
       };
     }
 
+    const HIGH_ENTROPY_HINTS = ["architecture", "bitness", "formFactors", "fullVersionList", "model", "platformVersion", "uaFullVersion", "wow64"];
+
+    // Shared with the worker below, which receives it as source text.
+    async function readUserAgentData(hints) {
+      const data = navigator.userAgentData;
+      if (!data) return null;
+      let high = {};
+      try { high = await data.getHighEntropyValues(hints); } catch { high = {}; }
+      return {
+        brands: data.brands.map((entry) => ({ brand: entry.brand, version: entry.version })),
+        mobile: data.mobile,
+        platform: data.platform,
+        architecture: high.architecture ?? null,
+        bitness: high.bitness ?? null,
+        formFactors: high.formFactors ?? null,
+        fullVersionList: high.fullVersionList ? high.fullVersionList.map((entry) => ({ brand: entry.brand, version: entry.version })) : null,
+        model: high.model ?? null,
+        platformVersion: high.platformVersion ?? null,
+        fullVersion: high.uaFullVersion ?? null,
+        wow64: high.wow64 ?? null
+      };
+    }
+
     function readWorker() {
-      const source = "postMessage({ userAgent: navigator.userAgent, platform: navigator.platform, languages: Array.from(navigator.languages), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })";
+      const source = `${readUserAgentData.toString()}
+        readUserAgentData(${JSON.stringify(HIGH_ENTROPY_HINTS)}).then((userAgentData) => postMessage({
+          userAgent: navigator.userAgent,
+          platform: navigator.platform,
+          language: navigator.language,
+          languages: Array.from(navigator.languages),
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          locale: Intl.DateTimeFormat().resolvedOptions().locale,
+          hardwareConcurrency: navigator.hardwareConcurrency,
+          userAgentData
+        }));`;
       return new Promise((resolve) => {
         const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
         const worker = new Worker(url);
@@ -51,17 +84,6 @@
       const states = {};
       for (const name of names) states[name] = await safe(async () => (await navigator.permissions.query({ name })).state, "unsupported");
       return states;
-    }
-
-    async function readUserAgentData() {
-      const data = navigator.userAgentData;
-      if (!data) return null;
-      return {
-        brands: data.brands.map((entry) => ({ brand: entry.brand, version: entry.version })),
-        mobile: data.mobile,
-        platform: data.platform,
-        fullVersion: await safe(async () => (await data.getHighEntropyValues(["uaFullVersion"])).uaFullVersion)
-      };
     }
 
     async function readHttpHeaders() {
@@ -83,7 +105,7 @@
           pdfViewerEnabled: navigator.pdfViewerEnabled ?? null,
           hardwareConcurrency: navigator.hardwareConcurrency,
           maxTouchPoints: navigator.maxTouchPoints,
-          userAgentData: await readUserAgentData()
+          userAgentData: await readUserAgentData(HIGH_ENTROPY_HINTS)
         },
         screen: {
           width: screen.width,

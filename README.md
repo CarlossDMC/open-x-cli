@@ -79,7 +79,8 @@ Todas as inicializações do Chromium (daemon, `browser login`, `browser import-
       "deviceScaleFactor": 2,
       "webgl": { "vendor": "Google Inc. (Google)" },
       "permissions": ["geolocation"],
-      "args": ["--disable-extensions"]
+      "args": ["--disable-extensions"],
+      "headlessMode": "new"
     }
   }
 }
@@ -87,12 +88,25 @@ Todas as inicializações do Chromium (daemon, `browser login`, `browser import-
 
 Perfis contraditórios (idioma principal diferente do `locale`, viewport maior que a tela, `platform` de outro sistema que o User-Agent, `args` como `--lang` ou `--user-agent` que duplicam campos do perfil) são rejeitados antes de abrir o navegador. Os valores de `webgl` são apenas esperados: o diagnóstico os compara, mas nada é injetado nas páginas.
 
+Headed e headless recebem exatamente as mesmas opções de inicialização; só a flag `headless` muda:
+
+- `headlessMode: "new"` (padrão) usa o binário completo do Chromium (canal `chromium` do Playwright) também no headless, com o mesmo visualizador de PDF, plugins e marcas de Client Hints do headed. `"shell"` usa o `chromium-headless-shell`, mais leve.
+- Sem `userAgent` configurado, o User-Agent que o Chromium headed reporta (sem `HeadlessChrome`, versão reduzida `MAJOR.0.0.0`) é lido de uma instância headless curta e aplicado pela opção `userAgent` do Playwright nos dois modos. Com isso, o Playwright deriva o `navigator.userAgentData`, os cabeçalhos `Sec-CH-UA*` e os valores dos workers do mesmo UA.
+
 ```bash
-x browser diagnose            # relatório JSON; código de saída 1 se houver contradição com o perfil
-x browser diagnose --headed
+x browser diagnose                   # headless e headed, com comparação entre os dois
+x browser diagnose --mode headless   # só um modo
 ```
 
-O diagnóstico abre um perfil temporário, carrega a página local `packages/browser/fixtures/diagnostics.html` servida em `127.0.0.1` e compara `navigator.*`, cabeçalhos HTTP, tela, fuso horário, WebGL, permissões e workers com o perfil. Em `inconsistencies`, `error` indica um valor que contradiz o perfil configurado e `warning` indica valores expostos que se contradizem entre si.
+O diagnóstico abre um perfil temporário, carrega a página local `packages/browser/fixtures/diagnostics.html` servida em `127.0.0.1` e compara `navigator.*`, `navigator.userAgentData` (incluindo valores de alta entropia), cabeçalhos HTTP (`User-Agent`, `Accept-Language`, `Sec-CH-UA*`), tela, fuso horário, WebGL, permissões e workers com o perfil. Em `modes.<modo>.inconsistencies`, `error` indica um valor que contradiz o perfil configurado e `warning` indica valores expostos que se contradizem entre si. `comparison.differences` lista apenas os campos que ainda diferem entre headed e headless; `inherent: true` marca as diferenças que não têm API suportada para remover. O código de saída é 1 se algum modo contradiz o perfil ou se sobra uma diferença não explicada. Sem `DISPLAY`/`WAYLAND_DISPLAY` no Linux, o modo headed é pulado e o motivo aparece em `comparison.skippedReason`.
+
+Limitações que o diagnóstico continua reportando, em vez de mascarar:
+
+- `window.outerWidth/outerHeight`: o headed inclui moldura e barra do navegador; o headless não tem interface. Não há API para emular o tamanho externo.
+- `navigator.platform` configurado é aplicado por página via `Emulation.setUserAgentOverride`; workers continuam com a plataforma nativa (`worker.platform`).
+- WebGL reflete a GPU que o Chromium obtém em cada modo e máquina; os valores de `webgl` do perfil são só comparados.
+- `navigator.webdriver` é `true` nos dois modos e é apenas reportado.
+- Com `headlessMode: "shell"`, as marcas `HeadlessChrome` do `userAgentData`/`Sec-CH-UA` e a ausência do visualizador de PDF não podem ser alteradas por API suportada; o diagnóstico as aponta como diferenças não explicadas.
 
 ## Operação
 

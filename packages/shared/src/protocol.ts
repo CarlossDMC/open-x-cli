@@ -19,6 +19,9 @@ export const ClientCommandSchema = z.discriminatedUnion("type", [
   CommandBaseSchema.extend({
     type: z.literal("notifications"), count: z.number().int().min(1).max(100), mentionsOnly: z.boolean()
   }).strict(),
+  CommandBaseSchema.extend({
+    type: z.literal("search"), query: z.string().trim().min(1).max(500), count: z.number().int().min(1).max(100), sort: z.enum(["top", "latest"])
+  }).strict(),
   CommandBaseSchema.extend({ type: z.literal("post") }).merge(WriteInputSchema).strict(),
   CommandBaseSchema.extend({ type: z.literal("reply"), tweetId: z.string().min(1) }).merge(WriteInputSchema).strict(),
   CommandBaseSchema.extend({ type: z.literal("notify"), text: z.string().min(1).max(2000) }).strict()

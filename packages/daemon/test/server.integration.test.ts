@@ -13,6 +13,7 @@ class FakeBrowser implements BrowserDriver {
     return { browserRunning: this.running, loggedIn: true, headless: true };
   }
   async timeline(): Promise<[]> { return []; }
+  async search(): Promise<[]> { return []; }
   async notifications(): Promise<[]> { return []; }
   async post(id: string): Promise<Result> { return { id, ok: true, data: { validated: true } }; }
   async reply(id: string): Promise<Result> { return { id, ok: true, data: { validated: true } }; }

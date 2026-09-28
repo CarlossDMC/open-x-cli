@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { collectDiagnostics, runProfileDiagnostics, startDiagnosticsServer, type ProfileReport } from "../src/diagnostics.js";
+import { collectDiagnostics, headedAvailable, runModeDiagnostics, runProfileDiagnostics, startDiagnosticsServer, type ProfileReport } from "../src/diagnostics.js";
 import { launchProfileContext, openProfilePage, profilePageReady, resolveBrowserProfile } from "../src/profile.js";
 
 // Everything here runs against the repository's own fixture on 127.0.0.1; no external site is contacted.
@@ -20,6 +20,15 @@ describe("browser profile against the local diagnostics fixture", () => {
       expect([id, check(report, id)]).toEqual([id, "pass"]);
     }
     expect(report.observed.navigator.webdriver).toBe(true);
+    // The headless session reports the headed User-Agent, client hints and PDF viewer.
+    expect(report.userAgentSource).toBe("native-headed");
+    expect(report.observed.navigator.userAgent).not.toContain("HeadlessChrome");
+    expect(report.observed.navigator.userAgentData?.brands.map((entry) => entry.brand)).not.toContain("HeadlessChrome");
+    expect(report.observed.http?.["sec-ch-ua"]).not.toContain("HeadlessChrome");
+    expect(report.observed.navigator.pdfViewerEnabled).toBe(true);
+    for (const id of ["http.secChUa", "http.secChUaPlatform", "http.secChUaFullVersionList", "userAgentData.headlessBrand", "worker.userAgentData"]) {
+      expect([id, check(report, id)]).toEqual([id, "pass"]);
+    }
   }, 60_000);
 
   it("applies a fully customised profile consistently across page, HTTP and workers", async () => {
@@ -45,7 +54,8 @@ describe("browser profile against the local diagnostics fixture", () => {
     expect(report.inconsistencies.map((entry) => [entry.id, entry.severity, entry.actual])).toEqual([["worker.platform", "warning", probe.observed.navigator.platform]]);
     expect(report.observed.navigator).toMatchObject({ userAgent, platform: "Win32", language: "en-GB", languages: ["en-GB", "en"] });
     expect(report.observed.navigator.userAgentData).toMatchObject({ platform: "Windows" });
-    expect(report.observed.http).toEqual({ "user-agent": userAgent, "accept-language": "en-GB,en;q=0.9" });
+    expect(report.observed.http).toMatchObject({ "user-agent": userAgent, "accept-language": "en-GB,en;q=0.9", "sec-ch-ua-platform": '"Windows"', "sec-ch-ua-platform-version": '"10.0"' });
+    expect(report.observed.worker?.userAgentData).toEqual(report.observed.navigator.userAgentData);
     expect(report.observed.intl.timeZone).toBe("Europe/London");
     expect(report.observed.screen).toMatchObject({ width: 1600, height: 900 });
     expect(report.observed.window).toMatchObject({ innerWidth: 1280, innerHeight: 720, devicePixelRatio: 2 });
@@ -79,4 +89,19 @@ describe("browser profile against the local diagnostics fixture", () => {
       await rm(userDataDir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it.skipIf(!headedAvailable())("leaves only inherent differences between headed and headless", async () => {
+    const report = await runModeDiagnostics({ profile: resolveBrowserProfile() });
+    expect(report.comparison.compared).toBe(true);
+    expect(report.comparison.differences.filter((entry) => !entry.inherent)).toEqual([]);
+    expect(report.comparison.differences.map((entry) => entry.path)).toEqual(expect.arrayContaining(["window.outerWidth", "window.outerHeight"]));
+    expect(report.consistent).toBe(true);
+  }, 120_000);
+
+  it.skipIf(!headedAvailable())("detects the differences the headless shell would reintroduce", async () => {
+    const report = await runModeDiagnostics({ profile: resolveBrowserProfile({ headlessMode: "shell" }) });
+    const unexplained = report.comparison.differences.filter((entry) => !entry.inherent).map((entry) => entry.path);
+    expect(unexplained).toEqual(expect.arrayContaining(["navigator.plugins", "navigator.pdfViewerEnabled", "navigator.userAgentData.brands", "http.sec-ch-ua", "worker.userAgentData.brands"]));
+    expect(report.consistent).toBe(false);
+  }, 120_000);
 });

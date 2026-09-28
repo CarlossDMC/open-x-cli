@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { stdin } from "node:process";
 import { fileURLToPath } from "node:url";
-import { BrowserController, importCookies, resolveBrowserProfile, runInteractiveLogin, runProfileDiagnostics, type ExportedCookie } from "@open-x/browser";
+import { BrowserController, importCookies, resolveBrowserProfile, runInteractiveLogin, runModeDiagnostics, type BrowserMode, type ExportedCookie } from "@open-x/browser";
 import { DiscordNotifier, ensureToken, loadConfig, resolvePaths, saveConfig } from "@open-x/daemon";
 import { DaemonClient, DaemonUnavailableError, type CommandInput } from "./client.js";
 import { printResult } from "./output.js";
@@ -71,11 +71,12 @@ browser.command("import-cookies").description("import exported X cookies into th
     process.stdout.write(`${count} cookies imported into the persistent browser profile.\n`);
   });
 browser.command("diagnose").description("check the configured browser profile against a local diagnostic page and print a JSON report")
-  .option("--headed", "run the check in a visible window instead of headless")
-  .action(async (options: { headed?: boolean }) => {
+  .addOption(new Option("--mode <mode>", "modes to run; both also compares headed with headless").choices(["both", "headless", "headed"]).default("both"))
+  .action(async (options: { mode: "both" | BrowserMode }) => {
     if (!(await BrowserController.installed())) throw new Error("Playwright Chromium is not installed. Run `x browser install`.");
     const config = await loadConfig();
-    const report = await runProfileDiagnostics({ profile: resolveBrowserProfile(config.browser.profile), headless: options.headed ? false : config.browser.headless });
+    const modes: BrowserMode[] = options.mode === "both" ? ["headless", "headed"] : [options.mode];
+    const report = await runModeDiagnostics({ profile: resolveBrowserProfile(config.browser.profile), modes });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     if (!report.consistent) process.exitCode = 1;
   });
@@ -91,6 +92,13 @@ program.command("notifications").option("--count <number>", "number of notificat
   if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) throw new Error("--count must be between 1 and 100");
   await send({ type: "notifications", count: parsed, mentionsOnly: mentionsOnly ?? false }, json);
 });
+program.command("search").argument("<query>", "X search query; operators such as lang:en and min_faves:500 are supported")
+  .option("--count <number>", "number of posts", "20").option("--latest", "newest posts instead of X's top results").addOption(jsonOption)
+  .action(async (query: string, options: { count: string; latest?: boolean; json: boolean }) => {
+    const parsed = Number.parseInt(options.count, 10);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) throw new Error("--count must be between 1 and 100");
+    await send({ type: "search", query, count: parsed, sort: options.latest ? "latest" : "top" }, options.json);
+  });
 program.command("post").argument("<text>").option("--media <path>", "media file", (value: string, previous: string[]) => [...previous, value], []).option("--dry-run", "validate composer input without publishing").addOption(jsonOption).action(async (text: string, options: { media: string[]; dryRun?: boolean; json: boolean }) => {
   if (text.length === 0 || text.length > 280) throw new Error("Post text must contain 1 to 280 characters");
   if (options.media.length > 4) throw new Error("At most four media files are allowed");

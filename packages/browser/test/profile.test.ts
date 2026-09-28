@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { compareProfile, type DiagnosticSnapshot } from "../src/diagnostics.js";
+import { clientHintBrands, compareModes, compareProfile, headedAvailable, type DiagnosticSnapshot } from "../src/diagnostics.js";
 import {
   acceptLanguageHeader,
   BrowserProfileError,
   buildLaunchOptions,
   defaultBrowserProfile,
+  headedUserAgent,
   needsPageOverride,
   resolveBrowserProfile,
   userAgentMetadata,
@@ -77,6 +78,7 @@ describe("browser profile", () => {
     });
     expect(buildLaunchOptions(profile, { headless: true })).toEqual({
       headless: true,
+      channel: "chromium",
       args: ["--lang=en-GB", "--accept-lang=en-GB,en", "--disable-extensions"],
       locale: "en-GB",
       timezoneId: "Europe/London",
@@ -113,9 +115,32 @@ describe("browser profile", () => {
     expect(issues).toEqual([expect.objectContaining({ property: "platform", severity: "warning" })]);
   });
 
-  it("builds client hints that agree with the User-Agent and platform", () => {
-    expect(userAgentMetadata(WINDOWS_UA, "Win32")).toMatchObject({ platform: "Windows", fullVersion: "153.0.0.0", brands: [{ brand: "Chromium", version: "153" }, expect.anything()], mobile: false });
-    expect(userAgentMetadata("curl/8", "Win32")).toBeUndefined();
+  it("uses identical launch options for headed and headless apart from the headless flag", () => {
+    const profile = resolveBrowserProfile({ userAgent: WINDOWS_UA });
+    const { headless: headedFlag, ...headed } = buildLaunchOptions(profile, { headless: false });
+    const { headless: headlessFlag, ...headless } = buildLaunchOptions(profile, { headless: true });
+    expect([headedFlag, headlessFlag]).toEqual([false, true]);
+    expect(headless).toEqual(headed);
+    expect(buildLaunchOptions(resolveBrowserProfile({ headlessMode: "shell" }), { headless: true })).not.toHaveProperty("channel");
+  });
+
+  it("leaves the User-Agent and its client hints to Playwright's context option", () => {
+    expect(needsPageOverride(resolveBrowserProfile({ userAgent: WINDOWS_UA }))).toBe(false);
+    expect(needsPageOverride(resolveBrowserProfile({ platform: "Linux x86_64" }))).toBe(true);
+    expect(needsPageOverride(resolveBrowserProfile({ languages: ["pt-BR", "pt"] }))).toBe(true);
+  });
+
+  it("derives the headed User-Agent from the headless one", () => {
+    expect(headedUserAgent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.8010.12 Safari/537.36"))
+      .toBe("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36");
+    expect(headedUserAgent(WINDOWS_UA)).toBe(WINDOWS_UA);
+  });
+
+  it("derives page-level client-hint metadata the same way Playwright does", () => {
+    expect(userAgentMetadata(WINDOWS_UA)).toEqual({ platform: "Windows", platformVersion: "10.0", architecture: "x86", model: "", mobile: false });
+    expect(userAgentMetadata("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36"))
+      .toMatchObject({ platform: "macOS", platformVersion: "10_15_7", architecture: "x86" });
+    expect(userAgentMetadata("Mozilla/5.0 (X11; Linux x86_64) Chrome/153.0.0.0")).toMatchObject({ platform: "Linux", platformVersion: "" });
     expect(acceptLanguageHeader(["pt-BR", "pt", "en"])).toBe("pt-BR,pt;q=0.9,en;q=0.8");
   });
 });
@@ -125,7 +150,7 @@ describe("profile comparison report", () => {
     const report = compareProfile(resolveBrowserProfile(), snapshotFor(), { browserVersion: "153.0.8010.12", headless: true });
     expect(report.consistent).toBe(true);
     expect(report.inconsistencies).toEqual([]);
-    expect(report.schemaVersion).toBe(1);
+    expect(report.schemaVersion).toBe(2);
     expect(JSON.parse(JSON.stringify(report))).toEqual(report);
     expect(report.checks.find((check) => check.id === "navigator.webdriver")).toMatchObject({ status: "info", actual: true });
   });
@@ -148,6 +173,18 @@ describe("profile comparison report", () => {
     expect(report.summary.errors).toBe(errors.length);
   });
 
+  it("compares Sec-CH-UA headers with navigator.userAgentData", () => {
+    const brands = [{ brand: "Chromium", version: "153" }, { brand: "Not_A Brand", version: "8" }];
+    expect(clientHintBrands(brands)).toBe('"Chromium";v="153", "Not_A Brand";v="8"');
+    const consistent = compareProfile(resolveBrowserProfile(), snapshotFor({ http: { "sec-ch-ua": clientHintBrands(brands), "sec-ch-ua-platform": '"Linux"', "sec-ch-ua-mobile": "?0" } }));
+    expect(consistent.inconsistencies).toEqual([]);
+    const report = compareProfile(resolveBrowserProfile(), snapshotFor({
+      navigator: { userAgentData: { brands: [{ brand: "HeadlessChrome", version: "153" }, ...brands], mobile: false, platform: "Linux", fullVersion: null } },
+      http: { "sec-ch-ua": clientHintBrands(brands), "sec-ch-ua-platform": '"Windows"', "sec-ch-ua-mobile": "?0" }
+    }));
+    expect(report.inconsistencies.map((check) => check.id)).toEqual(expect.arrayContaining(["userAgentData.headlessBrand", "http.secChUa", "http.secChUaPlatform"]));
+  });
+
   it("reports contradictions between exposed values as warnings", () => {
     const report = compareProfile(resolveBrowserProfile(), snapshotFor({
       navigator: { platform: "Win32", plugins: [], pdfViewerEnabled: true, userAgentData: { brands: [], mobile: false, platform: "", fullVersion: null } },
@@ -161,5 +198,32 @@ describe("profile comparison report", () => {
       ["userAgent.platform", "warning"], ["worker.platform", "warning"], ["navigator.plugins", "warning"], ["permissions.notificationConsistency", "warning"], ["worker.languages", "warning"],
       ["screen.geometry", "warning"], ["userAgent.engineVersion", "warning"], ["userAgentData.brands", "warning"], ["userAgentData.platform", "warning"]
     ]));
+  });
+});
+
+describe("headed versus headless comparison", () => {
+  it("lists only the values that still differ and explains the inherent ones", () => {
+    const headed = snapshotFor({ window: { outerWidth: 1373, outerHeight: 1031 } });
+    const comparison = compareModes(headed, snapshotFor());
+    expect(comparison.compared).toBe(true);
+    expect(comparison.differences.map((entry) => [entry.path, entry.headed, entry.headless, entry.inherent])).toEqual([
+      ["window.outerHeight", 1031, 900, true],
+      ["window.outerWidth", 1373, 1365, true]
+    ]);
+    expect(comparison.unexplained).toBe(0);
+    expect(comparison.fieldsCompared).toBeGreaterThan(40);
+  });
+
+  it("flags launch-dependent differences as unexplained", () => {
+    const headless = snapshotFor({ navigator: { plugins: [], pdfViewerEnabled: false, userAgent: "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/153.0.8010.12" } });
+    const comparison = compareModes(snapshotFor(), headless);
+    expect(comparison.differences.filter((entry) => !entry.inherent).map((entry) => entry.path)).toEqual(expect.arrayContaining(["navigator.plugins", "navigator.pdfViewerEnabled", "navigator.userAgent"]));
+    expect(comparison.unexplained).toBe(comparison.differences.length);
+  });
+
+  it("only attempts headed Chromium when a display is available on Linux", () => {
+    expect(headedAvailable({}, "linux")).toBe(false);
+    expect(headedAvailable({ WAYLAND_DISPLAY: "wayland-0" }, "linux")).toBe(true);
+    expect(headedAvailable({}, "win32")).toBe(true);
   });
 });

@@ -8,6 +8,11 @@ import { ensureToken, loadConfig } from "@open-x/daemon";
 const tools = [
   { name: "read_timeline", description: "Read the X home timeline", inputSchema: { type: "object", properties: { count: { type: "integer", minimum: 1, maximum: 100, default: 20 } }, additionalProperties: false } },
   { name: "read_notifications", description: "Read X notifications", inputSchema: { type: "object", properties: { count: { type: "integer", minimum: 1, maximum: 100, default: 20 }, mentions_only: { type: "boolean", default: false } }, additionalProperties: false } },
+  {
+    name: "search_posts",
+    description: "Search X posts through the search page. Supports X search operators such as lang:en, min_faves:500, since:YYYY-MM-DD, -filter:replies and OR. sort=top returns X's ranked results; sort=latest the newest.",
+    inputSchema: { type: "object", properties: { query: { type: "string", minLength: 1, maxLength: 500 }, count: { type: "integer", minimum: 1, maximum: 100, default: 20 }, sort: { type: "string", enum: ["top", "latest"], default: "top" } }, required: ["query"], additionalProperties: false }
+  },
   { name: "create_post", description: "Create an X post through the browser UI", inputSchema: { type: "object", properties: { text: { type: "string", minLength: 1 }, media: { type: "array", items: { type: "string" }, maxItems: 4, default: [] } }, required: ["text"], additionalProperties: false } },
   { name: "reply_to_post", description: "Reply to an X post through the browser UI", inputSchema: { type: "object", properties: { tweet_id: { type: "string", minLength: 1 }, text: { type: "string", minLength: 1 }, media: { type: "array", items: { type: "string" }, maxItems: 4, default: [] } }, required: ["tweet_id", "text"], additionalProperties: false } },
   { name: "get_status", description: "Get daemon, browser, and login status", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
@@ -34,6 +39,7 @@ function commandFor(name: string, value: unknown): CommandInput {
   switch (name) {
     case "read_timeline": return { type: "timeline", count: typeof input.count === "number" ? input.count : 20 };
     case "read_notifications": return { type: "notifications", count: typeof input.count === "number" ? input.count : 20, mentionsOnly: input.mentions_only === true };
+    case "search_posts": return { type: "search", query: text(input.query, "query"), count: typeof input.count === "number" ? input.count : 20, sort: input.sort === "latest" ? "latest" : "top" };
     case "create_post": return { type: "post", text: text(input.text, "text"), mediaPaths: media(input.media), dryRun: false };
     case "reply_to_post": return { type: "reply", tweetId: text(input.tweet_id, "tweet_id"), text: text(input.text, "text"), mediaPaths: media(input.media), dryRun: false };
     case "get_status": return { type: "status" };
