@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>open-x browser profile diagnostics</title>
+  <style>
+    body { margin: 0; padding: 16px; font: 14px/1.4 ui-monospace, monospace; background: #fff; color: #111; }
+    pre { white-space: pre-wrap; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>Browser profile diagnostics</h1>
+  <p>Local fixture used by <code>x browser diagnose</code> and the browser package tests. It only reads values and never modifies them.</p>
+  <pre id="output">Collecting…</pre>
+  <script>
+    "use strict";
+
+    async function safe(read, fallback = null) {
+      try { return await read(); } catch (error) { return fallback === undefined ? String(error) : fallback; }
+    }
+
+    function readWebGl() {
+      const canvas = document.createElement("canvas");
+      const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+      if (!gl) return { available: false, vendor: null, renderer: null, unmaskedVendor: null, unmaskedRenderer: null };
+      const debug = gl.getExtension("WEBGL_debug_renderer_info");
+      return {
+        available: true,
+        vendor: gl.getParameter(gl.VENDOR),
+        renderer: gl.getParameter(gl.RENDERER),
+        unmaskedVendor: debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : null,
+        unmaskedRenderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : null
+      };
+    }
+
+    function readWorker() {
+      const source = "postMessage({ userAgent: navigator.userAgent, platform: navigator.platform, languages: Array.from(navigator.languages), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })";
+      return new Promise((resolve) => {
+        const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+        const worker = new Worker(url);
+        const done = (value) => { clearTimeout(timer); worker.terminate(); URL.revokeObjectURL(url); resolve(value); };
+        const timer = setTimeout(() => done(null), 3000);
+        worker.onmessage = (event) => done(event.data);
+        worker.onerror = () => done(null);
+      });
+    }
+
+    async function readPermissions() {
+      const names = ["notifications", "geolocation", "camera", "microphone", "clipboard-read"];
+      const states = {};
+      for (const name of names) states[name] = await safe(async () => (await navigator.permissions.query({ name })).state, "unsupported");
+      return states;
+    }
+
+    async function readUserAgentData() {
+      const data = navigator.userAgentData;
+      if (!data) return null;
+      return {
+        brands: data.brands.map((entry) => ({ brand: entry.brand, version: entry.version })),
+        mobile: data.mobile,
+        platform: data.platform,
+        fullVersion: await safe(async () => (await data.getHighEntropyValues(["uaFullVersion"])).uaFullVersion)
+      };
+    }
+
+    async function readHttpHeaders() {
+      if (location.protocol !== "http:" && location.protocol !== "https:") return null;
+      return safe(async () => (await fetch("/headers", { cache: "no-store" })).json());
+    }
+
+    window.openXCollectDiagnostics = async function openXCollectDiagnostics() {
+      const intl = Intl.DateTimeFormat().resolvedOptions();
+      return {
+        navigator: {
+          webdriver: navigator.webdriver,
+          userAgent: navigator.userAgent,
+          platform: navigator.platform,
+          language: navigator.language,
+          languages: Array.from(navigator.languages),
+          plugins: Array.from(navigator.plugins, (plugin) => plugin.name),
+          mimeTypes: navigator.mimeTypes.length,
+          pdfViewerEnabled: navigator.pdfViewerEnabled ?? null,
+          hardwareConcurrency: navigator.hardwareConcurrency,
+          maxTouchPoints: navigator.maxTouchPoints,
+          userAgentData: await readUserAgentData()
+        },
+        screen: {
+          width: screen.width,
+          height: screen.height,
+          availWidth: screen.availWidth,
+          availHeight: screen.availHeight,
+          colorDepth: screen.colorDepth
+        },
+        window: {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          outerWidth: window.outerWidth,
+          outerHeight: window.outerHeight,
+          devicePixelRatio: window.devicePixelRatio
+        },
+        intl: {
+          timeZone: intl.timeZone,
+          locale: intl.locale,
+          timezoneOffsetMinutes: new Date().getTimezoneOffset()
+        },
+        webgl: readWebGl(),
+        permissions: {
+          notification: typeof Notification === "undefined" ? null : Notification.permission,
+          query: await readPermissions()
+        },
+        worker: await readWorker(),
+        http: await readHttpHeaders()
+      };
+    };
+
+    window.openXCollectDiagnostics().then(
+      (snapshot) => { document.getElementById("output").textContent = JSON.stringify(snapshot, null, 2); },
+      (error) => { document.getElementById("output").textContent = String(error); }
+    );
+  </script>
+</body>
+</html>

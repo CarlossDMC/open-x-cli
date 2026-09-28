@@ -1,0 +1,21 @@
+{
+  "name": "@open-x/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "bin": { "x": "./dist/bin.js" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@open-x/browser": "workspace:*",
+    "@open-x/daemon": "workspace:*",
+    "@open-x/shared": "workspace:*",
+    "commander": "^14.0.1",
+    "ws": "^8.18.3"
+  }
+}
