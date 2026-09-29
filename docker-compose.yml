@@ -5,8 +5,8 @@ services:
     restart: unless-stopped
     init: true
     ipc: host
-    # Keeps Chromium from competing with other services on a small VPS.
-    mem_limit: 1g
+    # Keeps Chromium from competing with other services on a small VPS; x.com alone needs ~900 MB.
+    mem_limit: 1536m
     volumes:
       - ./data:/home/pwuser/.config/open-x
     healthcheck:
