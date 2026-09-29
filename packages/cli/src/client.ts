@@ -7,6 +7,8 @@ export class DaemonUnavailableError extends Error {}
 export interface DaemonClientOptions {
   port: number;
   token: string;
+  /** Defaults to OPEN_X_DAEMON_HOST, then 127.0.0.1. */
+  host?: string;
   timeoutMs?: number;
 }
 
@@ -21,7 +23,8 @@ export class DaemonClient {
 
   async command(command: CommandInput): Promise<Result> {
     const id = randomUUID();
-    const socket = new WebSocket(`ws://127.0.0.1:${this.options.port}`);
+    const host = this.options.host ?? process.env.OPEN_X_DAEMON_HOST ?? "127.0.0.1";
+    const socket = new WebSocket(`ws://${host}:${this.options.port}`);
     return new Promise<Result>((resolve, reject) => {
       const timeout = setTimeout(() => {
         socket.close();

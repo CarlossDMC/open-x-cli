@@ -128,7 +128,7 @@ Cada execução é registrada em `~/.config/open-x/autopost.jsonl` com o status 
 A imagem (`Dockerfile`, baseada em `mcr.microsoft.com/playwright:v1.63.0-noble`) traz o Chromium do Playwright, o projeto compilado e o Claude Code. O `docker-compose.yml` sobe dois serviços com a mesma imagem:
 
 - `daemon`: o daemon com o Chromium headless;
-- `autopost`: o agendador (`scripts/autopost/scheduler.mjs`), que roda o `autopost.mjs` nas horas de `AUTOPOST_HOURS`. Ele compartilha a rede do daemon e fala com ele por `127.0.0.1`; nenhuma porta é exposta.
+- `autopost`: o agendador (`scripts/autopost/scheduler.mjs`), que roda o `autopost.mjs` nas horas de `AUTOPOST_HOURS`. Ele fala com o daemon pela rede interna do compose (`OPEN_X_DAEMON_HOST=daemon`); o daemon escuta nessa rede (`OPEN_X_BIND_HOST=0.0.0.0`), nenhuma porta é publicada no host e toda conexão exige o token interno.
 
 Configuração, perfil do navegador (login do X) e logs ficam em `./data`, montado em `/home/pwuser/.config/open-x`.
 
@@ -146,8 +146,6 @@ docker compose exec daemon x browser diagnose --mode headless
 docker compose logs -f autopost
 docker compose exec autopost tail -n 20 /home/pwuser/.config/open-x/autopost.jsonl
 ```
-
-O `autopost` usa a rede do `daemon`; sempre que o daemon for recriado (mudança no compose ou na imagem), recrie o autopost também: `docker compose up -d --force-recreate autopost`.
 
 O `.env.example` começa com `AUTOPOST_DRY_RUN=1`: o agendador gera e registra os posts sem publicar. Quando os textos estiverem bons, troque para `0` e rode `docker compose up -d autopost`. O login do X não é feito dentro do container (não há janela); o perfil vem da sua máquina ou de `docker compose stop daemon && docker compose run --rm -T --no-deps daemon x browser import-cookies --stdin < cookies.json`. O X pode pedir verificação ao ver a sessão vindo do IP da VPS.
 

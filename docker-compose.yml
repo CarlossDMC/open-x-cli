@@ -8,27 +8,30 @@ services:
     ipc: host
     # Keeps Chromium from competing with other services on a small VPS; x.com alone needs ~900 MB.
     mem_limit: 1536m
+    environment:
+      # Reachable only from containers on this compose network; no port is published and every client needs the token.
+      OPEN_X_BIND_HOST: 0.0.0.0
     volumes:
       - ./data:/home/pwuser/.config/open-x
     healthcheck:
       test: ["CMD", "x", "status", "--json"]
       interval: 5m
       timeout: 2m
-      start_period: 2m
+      start_period: 3m
+      start_interval: 15s
       retries: 3
 
   autopost:
     image: open-x:latest
     restart: unless-stopped
     init: true
-    # Shares the daemon's network namespace so the CLI reaches it on 127.0.0.1 without exposing a port.
-    network_mode: service:daemon
     depends_on:
       daemon:
-        condition: service_started
+        condition: service_healthy
     command: ["node", "/app/scripts/autopost/scheduler.mjs"]
     mem_limit: 1g
     environment:
+      OPEN_X_DAEMON_HOST: daemon
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       AUTOPOST_MCP_CONFIG: /app/docker/mcp.json
       AUTOPOST_HOURS: ${AUTOPOST_HOURS:-1,4,7-23}

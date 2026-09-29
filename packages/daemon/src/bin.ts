@@ -6,7 +6,8 @@ import { DaemonServer } from "./server.js";
 
 const paths = resolvePaths();
 const config = await loadConfig(paths.config);
-const server = new DaemonServer(config);
+// OPEN_X_BIND_HOST lets a container listen on its private network; the default stays loopback-only.
+const server = new DaemonServer(config, process.env.OPEN_X_BIND_HOST ? { host: process.env.OPEN_X_BIND_HOST } : {});
 
 try {
   await server.start();
