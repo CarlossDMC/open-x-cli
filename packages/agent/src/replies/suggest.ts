@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Llm } from "../llm.js";
 import { preamble, STYLE_RULES, type PromptContext } from "../prompt.js";
 import type { ValueKind } from "../types.js";
-import { validateReplyText } from "../posts/validation.js";
+import { normalizePostText, validateReplyText } from "../posts/validation.js";
 
 const MAX_SUGGESTIONS = 3;
 
@@ -50,6 +50,6 @@ ${STYLE_RULES}
 - Máximo de 240 caracteres cada.
 Se não der para acrescentar nada útil, devolva replies: [].`;
   const result = await llm.complete(prompt, SuggestionSchema, SUGGESTION_JSON_SCHEMA);
-  const unique = [...new Set(result.replies.map((reply) => reply.trim()))];
+  const unique = [...new Set(result.replies.map(normalizePostText))];
   return unique.filter((reply) => validateReplyText(reply) === null).slice(0, MAX_SUGGESTIONS);
 }

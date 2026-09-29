@@ -10,7 +10,8 @@ export interface PromptContext {
 /** Shared preamble: who writes, which topics matter and what must never be invented. */
 export function preamble(context: PromptContext): string {
   return [
-    context.personality ? `Personalidade da conta (siga à risca):\n${context.personality}` : "",
+    context.personality ? `Personalidade da conta:\n${context.personality}` : "",
+    "Quando as regras de estilo desta tarefa conflitarem com a personalidade (por exemplo, quebras de linha ou gírias nos exemplos), siga as regras da tarefa.",
     `Temas principais da conta: ${context.agent.topics.join(", ")}.`,
     "Fatos: não invente nada sobre o dono da conta (clientes, números, faturamento, conquistas, coisas que ele fez).",
     `Agora: ${context.now.toISOString()}.`
@@ -32,7 +33,9 @@ export function listItems(items: ContentItem[]): string {
 }
 
 export const STYLE_RULES = [
-  "Curto e simples: uma ou duas linhas, como um pensamento rápido.",
+  "Curto e simples, como um pensamento rápido, em UM parágrafo só: nunca use quebra de linha nem linha em branco.",
+  "Tome uma posição clara e sustente do começo ao fim. Não relativize no final nem termine com \"sla\", \"não sei\" ou \"vamos ver\".",
+  "Gírias como \"sla\", \"kkk\" e \"cara\" só de vez em quando, no máximo uma por texto; \"sla\" quase nunca.",
   "Nada de estrutura elaborada, virada de efeito (\"o engraçado é que...\", \"a verdade é que...\"), listas ou tom de thread.",
   "Sem hashtags, sem 🚀, sem emoji na maioria das vezes, sem pergunta no fim só por engajamento.",
   "Se parecer texto de ChatGPT ou de social media, está errado."

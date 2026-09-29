@@ -12,6 +12,14 @@ export function weightedLength(text: string): number {
   return length;
 }
 
+/** Posts are a single paragraph: line breaks and repeated spaces collapse into one space. */
+export function normalizePostText(text: string): string {
+  return text.replace(/\s*\n+\s*/g, " ").replace(/[ \t]{2,}/g, " ").trim();
+}
+
+/** Hedging filler that must not close a post; the account takes a position instead. */
+const HEDGED_ENDING = /[,.;\s](sla|sei lá|não sei|vamos ver|enfim)[.!…]*$/i;
+
 /** Rules every draft must pass; returns the first failure or null. */
 export function validatePostText(text: string): string | null {
   const trimmed = text.trim();
@@ -20,6 +28,7 @@ export function validatePostText(text: string): string | null {
   const banned = BANNED.find((pattern) => pattern.test(trimmed));
   if (banned) return `contains a banned pattern: ${banned}`;
   if (/@\w/.test(trimmed)) return "mentions another account";
+  if (HEDGED_ENDING.test(trimmed)) return "ends hedging";
   return null;
 }
 

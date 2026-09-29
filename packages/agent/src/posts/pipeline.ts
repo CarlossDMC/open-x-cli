@@ -8,7 +8,7 @@ import { scorePost } from "../scoring/scores.js";
 import type { AgentStore } from "../store.js";
 import type { ContentItem, PostCandidate, SourceName } from "../types.js";
 import { draftPost } from "./draft.js";
-import { duplicationScore, validatePostText } from "./validation.js";
+import { duplicationScore, normalizePostText, validatePostText } from "./validation.js";
 
 export const POST_SOURCES: SourceName[] = ["trends", "timeline", "watchlist"];
 /** At most this many classified items get a draft per run; drafting is the expensive step. */
@@ -75,7 +75,7 @@ export async function runPostPipeline(deps: PipelineDeps, collected: ContentItem
       await log.record("post-skipped", subject(choice.item), "model declined to draft", draft.quality, { topic: choice.topic, why: draft.reason });
       continue;
     }
-    const text = draft.post.trim();
+    const text = normalizePostText(draft.post);
     const invalid = validatePostText(text);
     if (invalid) {
       await log.record("post-skipped", subject(choice.item), invalid, draft.quality, { topic: choice.topic });

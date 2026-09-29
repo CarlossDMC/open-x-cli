@@ -1,6 +1,6 @@
 import { defaultConfig } from "@open-x/daemon";
 import { describe, expect, it } from "vitest";
-import { weightedLength, validatePostText, validateReplyText } from "../src/posts/validation.js";
+import { normalizePostText, weightedLength, validatePostText, validateReplyText } from "../src/posts/validation.js";
 import { relationshipScore } from "../src/relationships/authors.js";
 import { freshnessScore, scorePost, scoreReply, similarity } from "../src/scoring/scores.js";
 import { NOW } from "./helpers.js";
@@ -58,6 +58,13 @@ describe("text validation", () => {
     expect(validatePostText("lançamos 🚀")).toMatch(/banned/);
     expect(validatePostText("agents #AI")).toMatch(/banned/);
     expect(validatePostText("concordo com o @dhh")).toMatch(/mentions/);
+  });
+
+  it("keeps posts in one paragraph and rejects hedged endings", () => {
+    expect(normalizePostText("primeira ideia\n\nsegunda  ideia\n")).toBe("primeira ideia segunda ideia");
+    expect(validatePostText("se só manda o erro de volta pro prompt e reza, sla")).toBe("ends hedging");
+    expect(validatePostText("sla, acho que agente sem sandbox é problema certo")).toBeNull();
+    expect(validatePostText("quem não sabe debugar o que o agente fez vai sofrer")).toBeNull();
   });
 
   it("drops replies that only praise or agree", () => {
