@@ -9,6 +9,7 @@ export interface NotificationWatcherOptions {
   statePath?: string;
   random?: () => number;
   setTimer?: (callback: () => void, milliseconds: number) => ReturnType<typeof setTimeout>;
+  onError?: (error: unknown) => void;
 }
 
 export class NotificationWatcher {
@@ -69,7 +70,7 @@ export class NotificationWatcher {
     const delay = base * (0.7 + this.random() * 0.6);
     this.timer = this.setTimer(() => {
       this.timer = undefined;
-      void this.pollNow().catch(() => undefined).finally(() => this.schedule());
+      void this.pollNow().catch((error: unknown) => this.options.onError?.(error)).finally(() => this.schedule());
     }, delay);
     this.timer.unref?.();
   }

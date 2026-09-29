@@ -6,7 +6,8 @@
 //   node scripts/autopost/autopost.mjs --dry-run  generate and validate only
 //
 // Environment: AUTOPOST_CLAUDE (claude binary), AUTOPOST_MODEL (optional model), AUTOPOST_SOURCE (force search|timeline),
-// AUTOPOST_MCP_CONFIG (MCP config file for claude; when unset the open-x server registered for this project is used).
+// AUTOPOST_MCP_CONFIG (MCP config file for claude; when unset the open-x server registered for this project is used),
+// AUTOPOST_DISCORD=0 (do not report runs to the Discord webhook configured in config.json).
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
@@ -15,6 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const DAEMON_MODULE = join(HERE, "..", "..", "packages", "daemon", "dist", "index.js");
 const PROJECT_DIR = join(HERE, "..", "..");
 const CLI = join(PROJECT_DIR, "packages", "cli", "dist", "bin.js");
 const STATE_DIR = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "open-x");
@@ -56,9 +58,60 @@ async function readLog() {
   }
 }
 
+const COLORS = { posted: 0x2ecc71, generated: 0xf1c40f, rejected: 0xe67e22, skipped: 0x95a5a6, error: 0xe74c3c };
+
+function clip(text, limit) {
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+/** Discord embed for a run; errors and an unavailable daemon go to the health category, everything else to actions. */
+export function discordReport(entry) {
+  const unavailable = entry.status === "skipped" && entry.reason === "daemon not running or X not logged in";
+  const titles = {
+    posted: "autopost: publicado",
+    generated: "autopost (dry-run): rascunho",
+    rejected: "autopost: rascunho rejeitado pela validação",
+    skipped: unavailable ? "autopost: daemon indisponível" : "autopost: nada publicado nesta hora",
+    error: "autopost: erro"
+  };
+  const fields = [
+    { name: "fonte", value: entry.source === "search" ? "busca internacional" : "timeline", inline: true },
+    ...(entry.topic ? [{ name: "assunto", value: clip(entry.topic, 256), inline: true }] : []),
+    ...(entry.based_on?.length ? [{ name: "baseado em", value: clip(entry.based_on.slice(0, 3).join("\n"), 1024) }] : []),
+    ...(entry.reason ? [{ name: entry.status === "rejected" || entry.status === "error" ? "motivo" : "por quê", value: clip(entry.reason, 1024) }] : []),
+    ...(entry.detail ? [{ name: "detalhe", value: clip(typeof entry.detail === "string" ? entry.detail : JSON.stringify(entry.detail), 1024) }] : [])
+  ];
+  return {
+    category: entry.status === "error" || unavailable ? "health" : "actions",
+    embed: {
+      title: titles[entry.status] ?? `autopost: ${entry.status}`,
+      ...(entry.post ? { description: clip(entry.post, 4000) } : {}),
+      ...(entry.url ? { url: entry.url } : {}),
+      color: COLORS[entry.status] ?? 0x95a5a6,
+      fields,
+      timestamp: new Date().toISOString()
+    }
+  };
+}
+
+async function notifyDiscord(entry) {
+  if (process.env.AUTOPOST_DISCORD === "0") return;
+  try {
+    const { DiscordNotifier, loadConfig } = await import(DAEMON_MODULE);
+    const config = await loadConfig();
+    if (!config.discord.webhookUrl) return;
+    const { category, embed } = discordReport(entry);
+    await new DiscordNotifier(config.discord).send(category, embed);
+  } catch (error) {
+    process.stderr.write(`discord report failed: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
+/** Appends the run to autopost.jsonl and reports it to Discord. */
 async function log(entry) {
   await mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
   await appendFile(LOG, `${JSON.stringify({ at: new Date().toISOString(), dry_run: DRY_RUN, ...entry })}\n`, { mode: 0o600 });
+  await notifyDiscord(entry);
 }
 
 /** X's weighted length: URLs count 23, characters outside Latin/basic ranges (emoji, CJK) count 2. */

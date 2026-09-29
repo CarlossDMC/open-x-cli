@@ -1,4 +1,5 @@
 export * from "./config.js";
+export * from "./log.js";
 export * from "./media.js";
 export * from "./notifier.js";
 export * from "./paths.js";

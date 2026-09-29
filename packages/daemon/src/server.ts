@@ -9,6 +9,7 @@ import { DiscordNotifier } from "./notifier.js";
 import { resolvePaths } from "./paths.js";
 import { SerialQueue, type QueuePriority } from "./queue.js";
 import { LocalRateLimiter } from "./rate-limit.js";
+import { logFailure } from "./log.js";
 import { NotificationWatcher } from "./watcher.js";
 
 export interface DaemonServerOptions {
@@ -61,7 +62,8 @@ export class DaemonServer {
       poll: async () => this.queue.enqueue(async () => {
         await this.limiter.waitAndRecord();
         return this.browser.notifications(100, false);
-      }, "background")
+      }, "background"),
+      onError: (error) => logFailure("notification watcher poll failed", error)
     }) : undefined;
   }
 
@@ -150,12 +152,12 @@ export class DaemonServer {
         return this.dispatch(command);
       }, priority);
       sendJson(socket, { kind: "result", version: PROTOCOL_VERSION, result });
-      if ((command.type === "post" || command.type === "reply") && !command.dryRun) void this.notifier.action(result).catch(() => undefined);
+      if ((command.type === "post" || command.type === "reply") && !command.dryRun) void this.notifier.action(result).catch((error: unknown) => logFailure("discord action notification failed", error));
       this.reportHealth(result);
     } catch (error) {
       const result = this.fromError(command.id, error);
       sendJson(socket, { kind: "result", version: PROTOCOL_VERSION, result });
-      if ((command.type === "post" || command.type === "reply") && !command.dryRun) void this.notifier.action(result).catch(() => undefined);
+      if ((command.type === "post" || command.type === "reply") && !command.dryRun) void this.notifier.action(result).catch((error: unknown) => logFailure("discord action notification failed", error));
       this.reportHealth(result);
     }
   }
@@ -208,6 +210,6 @@ export class DaemonServer {
       SELECTOR_NOT_FOUND: "selector"
     };
     const key = keys[result.error.code];
-    if (key !== undefined) void this.notifier.health(key, result.error.code.toLowerCase().replaceAll("_", " "), result.error).catch(() => undefined);
+    if (key !== undefined) void this.notifier.health(key, result.error.code.toLowerCase().replaceAll("_", " "), result.error).catch((error: unknown) => logFailure("discord health notification failed", error));
   }
 }

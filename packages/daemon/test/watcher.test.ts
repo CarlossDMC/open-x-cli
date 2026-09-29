@@ -28,3 +28,21 @@ describe("NotificationWatcher", () => {
     send.mockRestore();
   });
 });
+
+describe("watcher failures", () => {
+  it("reports poll failures instead of swallowing them", async () => {
+    const errors: unknown[] = [];
+    let fire: (() => void) | undefined;
+    const watcher = new NotificationWatcher({ enabled: true, intervalMinutes: 10, types: ["mention"] }, {
+      notifier: {} as never,
+      poll: async () => { throw new Error("TIMEOUT"); },
+      setTimer: (callback) => { fire = callback; return 0 as unknown as ReturnType<typeof setTimeout>; },
+      onError: (error) => errors.push(error)
+    });
+    watcher.start();
+    fire?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(errors).toEqual([new Error("TIMEOUT")]);
+    watcher.stop();
+  });
+});
