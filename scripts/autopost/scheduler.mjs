@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs autopost.mjs on the hour for the hours in AUTOPOST_HOURS (default "8-22/2": every two hours from 08:00 to 22:00)
+// Runs autopost.mjs on the hour for the hours in AUTOPOST_HOURS (default "0-23/3": every three hours, all day)
 // in AUTOPOST_TZ.
 // Used inside Docker, where there is no systemd timer. AUTOPOST_DRY_RUN=1 generates without publishing.
 import { spawn } from "node:child_process";
@@ -49,7 +49,7 @@ function runOnce(dryRun) {
 
 async function main() {
   const timeZone = process.env.AUTOPOST_TZ ?? "America/Sao_Paulo";
-  const hours = parseHours(process.env.AUTOPOST_HOURS ?? "8-22/2");
+  const hours = parseHours(process.env.AUTOPOST_HOURS ?? "0-23/3");
   const dryRun = process.env.AUTOPOST_DRY_RUN === "1";
   let stopping = false;
   let wake;
