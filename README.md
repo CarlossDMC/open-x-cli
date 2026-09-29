@@ -108,6 +108,47 @@ Limitações que o diagnóstico continua reportando, em vez de mascarar:
 - `navigator.webdriver` é `true` nos dois modos e é apenas reportado.
 - Com `headlessMode: "shell"`, as marcas `HeadlessChrome` do `userAgentData`/`Sec-CH-UA` e a ausência do visualizador de PDF não podem ser alteradas por API suportada; o diagnóstico as aponta como diferenças não explicadas.
 
+## Posts automáticos
+
+`scripts/autopost/autopost.mjs` gera um post por execução com `claude -p`, alternando entre uma busca de posts internacionais de tech (`search_posts`) e a timeline (`read_timeline`). O Claude só tem acesso às tools de leitura; quem publica é o script, depois de validar o texto (limite de 280 caracteres com o peso do X, frases proibidas pela personalidade, menções a outras contas e similaridade com os últimos 15 posts). Se nada render um post natural, a execução termina sem publicar. O estilo fica em `scripts/autopost/prompt.md`.
+
+```bash
+node scripts/autopost/autopost.mjs --dry-run      # gera e valida, sem publicar
+AUTOPOST_SOURCE=timeline node scripts/autopost/autopost.mjs --dry-run
+scripts/autopost/install.sh                       # timer: 07h–23h de hora em hora, 01h e 04h
+scripts/autopost/install.sh --disable             # pausa
+scripts/autopost/install.sh --remove              # remove o timer
+journalctl --user -u open-x-autopost -n 50        # saída das execuções
+```
+
+Cada execução é registrada em `~/.config/open-x/autopost.jsonl` com o status (`posted`, `generated`, `skipped`, `rejected`, `error`), o texto, as URLs que inspiraram o post e o motivo. O daemon precisa estar rodando e o WSL precisa estar ligado nos horários agendados. `AUTOPOST_MODEL` escolhe outro modelo para o `claude -p`.
+
+## Docker / VPS
+
+A imagem (`Dockerfile`, baseada em `mcr.microsoft.com/playwright:v1.63.0-noble`) traz o Chromium do Playwright, o projeto compilado e o Claude Code. O `docker-compose.yml` sobe dois serviços com a mesma imagem:
+
+- `daemon`: o daemon com o Chromium headless;
+- `autopost`: o agendador (`scripts/autopost/scheduler.mjs`), que roda o `autopost.mjs` nas horas de `AUTOPOST_HOURS`. Ele compartilha a rede do daemon e fala com ele por `127.0.0.1`; nenhuma porta é exposta.
+
+Configuração, perfil do navegador (login do X) e logs ficam em `./data`, montado em `/home/pwuser/.config/open-x`.
+
+Na VPS:
+
+```bash
+git clone https://github.com/CarlossDMC/open-x-cli.git && cd open-x-cli
+# da sua máquina, com o daemon local parado (./start.sh stop):
+#   rsync -a --exclude 'browser-profile/Singleton*' --exclude daemon.pid ~/.config/open-x/ vps:open-x-cli/data/
+sudo chown -R 1001:1001 data          # uid do usuário pwuser no container
+cp .env.example .env                  # coloque o token de `claude setup-token`
+docker compose up -d --build
+docker compose exec daemon x status
+docker compose exec daemon x browser diagnose --mode headless
+docker compose logs -f autopost
+docker compose exec autopost tail -n 20 /home/pwuser/.config/open-x/autopost.jsonl
+```
+
+O `.env.example` começa com `AUTOPOST_DRY_RUN=1`: o agendador gera e registra os posts sem publicar. Quando os textos estiverem bons, troque para `0` e rode `docker compose up -d autopost`. O login do X não é feito dentro do container (não há janela); o perfil vem da sua máquina ou de `docker compose stop daemon && docker compose run --rm -T --no-deps daemon x browser import-cookies --stdin < cookies.json`. O X pode pedir verificação ao ver a sessão vindo do IP da VPS.
+
 ## Operação
 
 ```bash

@@ -1,0 +1,42 @@
+services:
+  daemon:
+    build: .
+    image: open-x:latest
+    restart: unless-stopped
+    init: true
+    ipc: host
+    # Keeps Chromium from competing with other services on a small VPS.
+    mem_limit: 1g
+    volumes:
+      - ./data:/home/pwuser/.config/open-x
+    healthcheck:
+      test: ["CMD", "x", "status", "--json"]
+      interval: 5m
+      timeout: 2m
+      start_period: 2m
+      retries: 3
+
+  autopost:
+    image: open-x:latest
+    restart: unless-stopped
+    init: true
+    # Shares the daemon's network namespace so the CLI reaches it on 127.0.0.1 without exposing a port.
+    network_mode: service:daemon
+    depends_on:
+      daemon:
+        condition: service_started
+    command: ["node", "/app/scripts/autopost/scheduler.mjs"]
+    mem_limit: 1g
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      AUTOPOST_MCP_CONFIG: /app/docker/mcp.json
+      AUTOPOST_HOURS: ${AUTOPOST_HOURS:-1,4,7-23}
+      AUTOPOST_TZ: ${AUTOPOST_TZ:-America/Sao_Paulo}
+      AUTOPOST_DRY_RUN: ${AUTOPOST_DRY_RUN:-0}
+      AUTOPOST_MODEL: ${AUTOPOST_MODEL:-}
+    volumes:
+      - ./data:/home/pwuser/.config/open-x
+      - claude-config:/home/pwuser/.claude-config
+
+volumes:
+  claude-config:

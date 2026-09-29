@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "open-x": { "command": "node", "args": ["/app/packages/mcp/dist/server.js"] }
+  }
+}
