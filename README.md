@@ -149,7 +149,7 @@ Os pesos de cada fluxo precisam somar 1. Tudo fica em `~/.config/open-x/agent/`:
 A imagem (`Dockerfile`, baseada em `mcr.microsoft.com/playwright:v1.63.0-noble`) traz o Chromium do Playwright, o projeto compilado e o Claude Code. O `docker-compose.yml` sobe dois serviços com a mesma imagem:
 
 - `daemon`: o daemon com o Chromium headless;
-- `autopost`: o agendador (`scripts/autopost/scheduler.mjs`), que roda o `autopost.mjs` nas horas de `AUTOPOST_HOURS` (padrão `8-22/2`: a cada 2 h, das 8h às 22h). Ele fala com o daemon pela rede interna do compose (`OPEN_X_DAEMON_HOST=daemon`); o daemon escuta nessa rede (`OPEN_X_BIND_HOST=0.0.0.0`), nenhuma porta é publicada no host e toda conexão exige o token interno.
+- `autopost`: o agendador (`scripts/autopost/scheduler.mjs`), que roda o `autopost.mjs` nas horas de `AUTOPOST_HOURS` (padrão `0-23/3`: a cada 3 h, 24 h por dia). Ele fala com o daemon pela rede interna do compose (`OPEN_X_DAEMON_HOST=daemon`); o daemon escuta nessa rede (`OPEN_X_BIND_HOST=0.0.0.0`), nenhuma porta é publicada no host e toda conexão exige o token interno.
 
 Configuração, perfil do navegador (login do X) e logs ficam em `./data`, montado em `/home/pwuser/.config/open-x`.
 
