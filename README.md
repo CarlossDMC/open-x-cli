@@ -147,6 +147,8 @@ docker compose logs -f autopost
 docker compose exec autopost tail -n 20 /home/pwuser/.config/open-x/autopost.jsonl
 ```
 
+O `autopost` usa a rede do `daemon`; sempre que o daemon for recriado (mudança no compose ou na imagem), recrie o autopost também: `docker compose up -d --force-recreate autopost`.
+
 O `.env.example` começa com `AUTOPOST_DRY_RUN=1`: o agendador gera e registra os posts sem publicar. Quando os textos estiverem bons, troque para `0` e rode `docker compose up -d autopost`. O login do X não é feito dentro do container (não há janela); o perfil vem da sua máquina ou de `docker compose stop daemon && docker compose run --rm -T --no-deps daemon x browser import-cookies --stdin < cookies.json`. O X pode pedir verificação ao ver a sessão vindo do IP da VPS.
 
 ## Operação

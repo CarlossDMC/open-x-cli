@@ -2,6 +2,7 @@ services:
   daemon:
     build: .
     image: open-x:latest
+    hostname: open-x
     restart: unless-stopped
     init: true
     ipc: host
