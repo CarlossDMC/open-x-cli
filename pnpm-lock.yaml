@@ -36,6 +36,18 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@20.19.43)(tsx@4.23.15)
 
+  packages/agent:
+    dependencies:
+      '@open-x/daemon':
+        specifier: workspace:*
+        version: link:../daemon
+      '@open-x/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: ^3.25.76
+        version: 3.25.76
+
   packages/browser:
     dependencies:
       '@open-x/shared':
@@ -47,6 +59,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@open-x/agent':
+        specifier: workspace:*
+        version: link:../agent
       '@open-x/browser':
         specifier: workspace:*
         version: link:../browser

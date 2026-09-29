@@ -23,6 +23,70 @@ const BrowserProfileSchema = z.object({
   headlessMode: z.enum(["new", "shell"]).optional()
 }).strict();
 
+const Unit = z.number().min(0).max(1);
+
+function weightsSumToOne<T extends Record<string, number>>(weights: T): boolean {
+  return Math.abs(Object.values(weights).reduce((sum, value) => sum + value, 0) - 1) < 1e-6;
+}
+
+/** Every weight and threshold used by the agent's scoring lives here; scores are 0..1. */
+const ScoringSchema = z.object({
+  post: z.object({
+    weights: z.object({ relevance: Unit.default(0.4), originality: Unit.default(0.35), quality: Unit.default(0.25) }).strict()
+      .default({}).refine(weightsSumToOne, "post weights must sum to 1"),
+    /** Subtracted, scaled by similarity, when a draft resembles a recent post or queued candidate. */
+    duplicationPenalty: Unit.default(0.5),
+    /** Similarity at or above which a draft is treated as a duplicate and skipped outright. */
+    duplicateSimilarity: Unit.default(0.5),
+    minRelevance: Unit.default(0.6),
+    minOriginality: Unit.default(0.5),
+    minScore: Unit.default(0.65)
+  }).strict().default({}),
+  reply: z.object({
+    weights: z.object({ relevance: Unit.default(0.35), value: Unit.default(0.3), conversation: Unit.default(0.2), freshness: Unit.default(0.15) }).strict()
+      .default({}).refine(weightsSumToOne, "reply weights must sum to 1"),
+    minRelevance: Unit.default(0.5),
+    minValue: Unit.default(0.5),
+    minScore: Unit.default(0.7),
+    /** Freshness halves every this many hours. */
+    freshnessHalfLifeHours: z.number().positive().default(6),
+    /** Added to the final score, scaled by the author's relationship score. */
+    relationshipBoost: Unit.default(0.05)
+  }).strict().default({})
+}).strict();
+
+const AgentSchema = z.object({
+  /** The account's own handle, used to ignore its own posts. Learned from published posts when empty. */
+  handle: z.string().regex(/^@?\w{1,15}$/).or(z.literal("")).default(""),
+  topics: z.array(z.string().min(2)).min(1).default([
+    "desenvolvimento de software", "AI agents", "SaaS", "startups", "databases", "ERP", "build in public", "indie hacking", "engenharia de software"
+  ]),
+  /** English search terms used by the trends and topic collectors. */
+  searchTerms: z.array(z.string().min(2)).min(1).default([
+    "AI agents", "LLM", "SaaS", "startup", "database", "Postgres", "ERP", "build in public", "indie hacker", "software engineering"
+  ]),
+  watchlist: z.array(z.string().regex(/^@?\w{1,15}$/)).default([]),
+  /** Model for `claude -p`; empty uses the Claude Code default. */
+  model: z.string().default(""),
+  posts: z.object({
+    enabled: z.boolean().default(true),
+    /** When false, candidates wait in the editorial queue for `x posts publish`. */
+    autoPublish: z.boolean().default(true),
+    minIntervalMinutes: z.number().int().positive().default(120),
+    maxPerDay: z.number().int().positive().default(6),
+    candidateTtlHours: z.number().positive().default(12),
+    maxItemsPerRun: z.number().int().positive().max(60).default(30)
+  }).strict().default({}),
+  replies: z.object({
+    enabled: z.boolean().default(true),
+    maxOpportunitiesPerRun: z.number().int().positive().max(10).default(3),
+    maxItemsPerRun: z.number().int().positive().max(60).default(30),
+    maxAgeHours: z.number().positive().default(24),
+    minLikes: z.number().int().nonnegative().default(5)
+  }).strict().default({}),
+  scoring: ScoringSchema.default({})
+}).strict();
+
 const EventsSchema = z.object({
   actions: z.boolean().default(true),
   health: z.boolean().default(true),
@@ -50,6 +114,7 @@ export const ConfigSchema = z.object({
     intervalMinutes: z.number().positive().default(10),
     types: z.array(z.enum(["mention", "reply", "like", "repost", "follow", "quote"])).default(["mention", "reply"])
   }).strict().default({}),
+  agent: AgentSchema.default({}),
   discord: z.object({
     webhookUrl: z.string().url().or(z.literal("")).default(""),
     events: EventsSchema.default({})
@@ -61,6 +126,8 @@ export const ConfigSchema = z.object({
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
+export type AgentConfig = Config["agent"];
+export type ScoringConfig = AgentConfig["scoring"];
 
 export function defaultConfig(): Config {
   return ConfigSchema.parse({});

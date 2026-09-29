@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { BrowserController, importCookies, resolveBrowserProfile, runInteractiveLogin, runModeDiagnostics, type BrowserMode, type ExportedCookie } from "@open-x/browser";
 import { DiscordNotifier, ensureToken, loadConfig, resolvePaths, saveConfig } from "@open-x/daemon";
 import { DaemonClient, DaemonUnavailableError, type CommandInput } from "./client.js";
+import { registerAgentCommands } from "./agent.js";
 import { printResult } from "./output.js";
 import { startDaemon, stopDaemon } from "./daemon-process.js";
 
@@ -113,6 +114,7 @@ program.command("reply").argument("<tweet-url-or-id>").argument("<text>").option
   await send({ type: "reply", tweetId: id, text, mediaPaths: options.media, dryRun: options.dryRun ?? false }, options.json);
 });
 program.command("notify").argument("<text>").addOption(jsonOption).action(async (text: string, options: { json: boolean }) => send({ type: "notify", text }, options.json));
+registerAgentCommands(program);
 const personality = program.command("personality").description("manage the writing personality exposed to AI agents");
 personality.command("set")
   .argument("[prompt]")

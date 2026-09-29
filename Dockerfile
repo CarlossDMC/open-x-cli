@@ -18,6 +18,7 @@ COPY packages/browser/package.json packages/browser/
 COPY packages/daemon/package.json packages/daemon/
 COPY packages/cli/package.json packages/cli/
 COPY packages/mcp/package.json packages/mcp/
+COPY packages/agent/package.json packages/agent/
 RUN pnpm install --frozen-lockfile --prod=false
 
 COPY tsconfig.base.json ./

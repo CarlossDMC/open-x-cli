@@ -108,20 +108,40 @@ Limitações que o diagnóstico continua reportando, em vez de mascarar:
 - `navigator.webdriver` é `true` nos dois modos e é apenas reportado.
 - Com `headlessMode: "shell"`, as marcas `HeadlessChrome` do `userAgentData`/`Sec-CH-UA` e a ausência do visualizador de PDF não podem ser alteradas por API suportada; o diagnóstico as aponta como diferenças não explicadas.
 
-## Posts automáticos
+## Agente de presença social
 
-`scripts/autopost/autopost.mjs` gera um post por execução com `claude -p`, alternando entre uma busca de posts internacionais de tech (`search_posts`) e a timeline (`read_timeline`). O Claude só tem acesso às tools de leitura; quem publica é o script, depois de validar o texto (limite de 280 caracteres com o peso do X, frases proibidas pela personalidade, menções a outras contas e similaridade com os últimos 15 posts). Se nada render um post natural, a execução termina sem publicar. O estilo fica em `scripts/autopost/prompt.md`.
+`packages/agent` roda um ciclo com dois fluxos, a partir de uma única coleta:
 
-```bash
-node scripts/autopost/autopost.mjs --dry-run      # gera e valida, sem publicar
-AUTOPOST_SOURCE=timeline node scripts/autopost/autopost.mjs --dry-run
-scripts/autopost/install.sh                       # timer: 07h–23h de hora em hora, 01h e 04h
-scripts/autopost/install.sh --disable             # pausa
-scripts/autopost/install.sh --remove              # remove o timer
-journalctl --user -u open-x-autopost -n 50        # saída das execuções
+```
+fontes (trends, timeline, watchlist, menções, tópicos, conversas com autores conhecidos)
+  → collectors (leituras pelo daemon, sem IA)
+  → classificação por IA (claude -p sem tools; recebe o conteúdo já coletado)
+  → scoring em código (pesos e thresholds de config.agent.scoring)
+  ├─ posts:   relevância → ângulo próprio → draft + qualidade → validação → duplicidade → fila editorial → publicação quando a cadência permite
+  └─ replies: relevância, valor, conversa (IA) + frescor, relação (código) → score final → até 3 sugestões → fila de aprovação
 ```
 
-Cada execução é registrada em `~/.config/open-x/autopost.jsonl` com o status (`posted`, `generated`, `skipped`, `rejected`, `error`), o texto, as URLs que inspiraram o post e o motivo. O daemon precisa estar rodando e o WSL precisa estar ligado nos horários agendados. `AUTOPOST_MODEL` escolhe outro modelo para o `claude -p`.
+Posts não nascem de tendência: cada item para no primeiro critério que falhar (`trend skipped: relevance too low`, `post skipped: no original angle`, `duplicate of a recent post`), e um ciclo sem nada bom não publica nada. Replies **nunca** são publicados sozinhos; só `x replies send` publica.
+
+```bash
+x agent run [--posts|--replies] [--dry-run]   # um ciclo; o agendador chama isso
+x agent log                                    # decisões recentes com motivo curto
+x agent authors                                # memória de autores
+x posts list | publish <id> | skip <id>        # fila editorial
+x replies list                                 # oportunidades pendentes por score
+x replies show <post-id>                       # texto, motivo, scores e sugestões
+x replies send <post-id> [--suggestion N | --text "..."] [--dry-run]
+x replies skip <post-id> | regenerate <post-id>
+```
+
+Configuração em `config.json`, seção `agent`: `handle`, `topics`, `searchTerms`, `watchlist`, `model`, `posts` (`autoPublish`, `minIntervalMinutes`, `maxPerDay`, `candidateTtlHours`), `replies` (`maxOpportunitiesPerRun`, `maxAgeHours`, `minLikes`) e `scoring`:
+
+- `scoring.post`: `weights` (relevance 0.4, originality 0.35, quality 0.25), `duplicationPenalty`, `duplicateSimilarity`, `minRelevance`, `minOriginality`, `minScore`;
+- `scoring.reply`: `weights` (relevance 0.35, value 0.3, conversation 0.2, freshness 0.15), `minRelevance`, `minValue`, `minScore`, `freshnessHalfLifeHours`, `relationshipBoost`.
+
+Os pesos de cada fluxo precisam somar 1. Tudo fica em `~/.config/open-x/agent/`: `posts.json`, `replies.json`, `authors.json`, `seen.json` (posts já avaliados, para não pagar a IA duas vezes) e `decisions.jsonl`. As decisões também saem no stderr, e filas novas e oportunidades de reply vão para o Discord.
+
+`scripts/autopost/autopost.mjs` roda `x agent run` e é o que o timer (`scripts/autopost/install.sh`) e o agendador do Docker executam; `--dry-run` / `AUTOPOST_DRY_RUN=1` pontuam e enfileiram sem publicar.
 
 ## Docker / VPS
 

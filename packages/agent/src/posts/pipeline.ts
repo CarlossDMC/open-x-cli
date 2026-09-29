@@ -1,0 +1,106 @@
+import { randomBytes } from "node:crypto";
+import type { AgentConfig } from "@open-x/daemon";
+import type { Llm } from "../llm.js";
+import type { DecisionLog } from "../log.js";
+import type { PromptContext } from "../prompt.js";
+import { classifyForPosts } from "../scoring/classify.js";
+import { scorePost } from "../scoring/scores.js";
+import type { AgentStore } from "../store.js";
+import type { ContentItem, PostCandidate, SourceName } from "../types.js";
+import { draftPost } from "./draft.js";
+import { duplicationScore, validatePostText } from "./validation.js";
+
+export const POST_SOURCES: SourceName[] = ["trends", "timeline", "watchlist"];
+/** At most this many classified items get a draft per run; drafting is the expensive step. */
+const DRAFTS_PER_RUN = 2;
+const RECENT_POSTS_COMPARED = 20;
+const MAX_ITEM_AGE_HOURS = 48;
+
+export interface PipelineDeps {
+  llm: Llm;
+  store: AgentStore;
+  log: DecisionLog;
+  agent: AgentConfig;
+  context: PromptContext;
+  now: Date;
+}
+
+const subject = (item: ContentItem): string => `@${item.tweet.author.handle}/${item.tweet.id}`;
+
+export function recentPostTexts(posts: PostCandidate[]): string[] {
+  return posts.filter((post) => post.status === "published" || post.status === "queued").slice(-RECENT_POSTS_COMPARED).map((post) => post.draft);
+}
+
+/**
+ * trend/content → niche relevance → own angle → draft (with quality) → validation → duplication → editorial queue.
+ * Every item that stops early is logged with the rule that stopped it; nothing is generated just to keep a cadence.
+ */
+export async function runPostPipeline(deps: PipelineDeps, collected: ContentItem[]): Promise<PostCandidate[]> {
+  const { agent, log, store, now } = deps;
+  const rules = agent.scoring.post;
+  const seen = await store.loadSeen();
+  const seenIds = new Set(seen.posts);
+  const fresh = collected
+    .filter((item) => POST_SOURCES.includes(item.source) && !seenIds.has(item.tweet.id))
+    .filter((item) => !item.tweet.created_at || now.getTime() - Date.parse(item.tweet.created_at) <= MAX_ITEM_AGE_HOURS * 3_600_000)
+    .sort((a, b) => b.tweet.metrics.likes - a.tweet.metrics.likes)
+    .slice(0, agent.posts.maxItemsPerRun);
+  if (fresh.length === 0) return [];
+
+  const classified = await classifyForPosts(deps.llm, fresh, deps.context);
+  await store.saveSeen({ ...seen, posts: [...seen.posts, ...fresh.map((item) => item.tweet.id)] });
+  const byId = new Map(fresh.map((item) => [item.tweet.id, item]));
+
+  const promising: Array<{ item: ContentItem; relevance: number; originality: number; angle: string; topic: string }> = [];
+  for (const entry of classified) {
+    const item = byId.get(entry.id);
+    if (!item) continue;
+    if (entry.relevance < rules.minRelevance) {
+      await log.record("trend-skipped", subject(item), "relevance too low", entry.relevance, { topic: entry.topic });
+    } else if (!entry.angle.trim() || entry.originality < rules.minOriginality) {
+      await log.record("post-skipped", subject(item), "no original angle", entry.originality, { topic: entry.topic });
+    } else {
+      promising.push({ item, relevance: entry.relevance, originality: entry.originality, angle: entry.angle, topic: entry.topic });
+    }
+  }
+  const weights = rules.weights;
+  promising.sort((a, b) => (weights.relevance * b.relevance + weights.originality * b.originality) - (weights.relevance * a.relevance + weights.originality * a.originality));
+
+  const posts = await store.loadPosts();
+  const queued: PostCandidate[] = [];
+  for (const choice of promising.slice(0, DRAFTS_PER_RUN)) {
+    const previous = [...recentPostTexts(posts), ...queued.map((post) => post.draft)];
+    const draft = await draftPost(deps.llm, choice.item, choice.angle, previous, deps.context);
+    if (draft.post === null) {
+      await log.record("post-skipped", subject(choice.item), "model declined to draft", draft.quality, { topic: choice.topic, why: draft.reason });
+      continue;
+    }
+    const text = draft.post.trim();
+    const invalid = validatePostText(text);
+    if (invalid) {
+      await log.record("post-skipped", subject(choice.item), invalid, draft.quality, { topic: choice.topic });
+      continue;
+    }
+    const verdict = scorePost({ relevance: choice.relevance, originality: choice.originality, quality: draft.quality, duplication: duplicationScore(text, previous) }, rules);
+    if (!verdict.accept) {
+      await log.record("post-skipped", subject(choice.item), verdict.reason, verdict.score, { topic: choice.topic });
+      continue;
+    }
+    const candidate: PostCandidate = {
+      id: randomBytes(4).toString("hex"),
+      createdAt: now.toISOString(),
+      status: "queued",
+      draft: text,
+      topic: choice.topic,
+      angle: choice.angle,
+      basedOn: [choice.item.tweet.url],
+      source: choice.item.source,
+      scores: verdict.scores,
+      reason: draft.reason
+    };
+    queued.push(candidate);
+    await log.record("post-queued", `post/${candidate.id}`, choice.topic, verdict.score, { basedOn: candidate.basedOn });
+  }
+  if (queued.length > 0) await store.savePosts([...posts, ...queued]);
+  return queued;
+}
