@@ -2,7 +2,7 @@ import type { Llm } from "../llm.js";
 import type { DecisionLog } from "../log.js";
 import type { PipelineDeps } from "../posts/pipeline.js";
 import { getAuthor, observeAuthors, type Authors } from "../relationships/authors.js";
-import { classifyForReplies } from "../scoring/classify.js";
+import type { Classification } from "../scoring/classify.js";
 import { freshnessScore, scoreReply } from "../scoring/scores.js";
 import type { ContentItem, ReplyOpportunity, SourceName } from "../types.js";
 import { suggestReplies } from "./suggest.js";
@@ -34,27 +34,31 @@ export interface ReplyPipelineDeps extends PipelineDeps {
   log: DecisionLog;
 }
 
+/** Collected posts the reply flow has not evaluated and that are not already in the queue. */
+export async function selectReplyItems(deps: Pick<PipelineDeps, "store" | "agent" | "now">, collected: ContentItem[]): Promise<ContentItem[]> {
+  const [seen, queue] = await Promise.all([deps.store.loadSeen(), deps.store.loadReplies()]);
+  return replyEligible(collected, new Set([...seen.replies, ...queue.map((entry) => entry.postId)]), deps);
+}
+
 /**
  * candidate → relevance, value, conversation (model) + freshness, relationship (code) → weighted score → suggestions
- * → approval queue. Nothing is published here; `x replies send` is the only way a reply leaves the queue.
+ * → approval queue. `items` come from selectReplyItems and `classified` from classifyItems. Nothing is published here;
+ * `x replies send` is the only way a reply leaves the queue.
  */
-export async function runReplyPipeline(deps: ReplyPipelineDeps, collected: ContentItem[], authorsIn: Authors): Promise<{ accepted: ReplyOpportunity[]; authors: Authors }> {
+export async function runReplyPipeline(
+  deps: ReplyPipelineDeps, items: ContentItem[], classified: Map<string, Classification>, collected: ContentItem[], authorsIn: Authors
+): Promise<{ accepted: ReplyOpportunity[]; authors: Authors }> {
   const { store, log, agent, now } = deps;
   const rules = agent.scoring.reply;
-  const [seen, queue] = await Promise.all([store.loadSeen(), store.loadReplies()]);
-  const known = new Set([...seen.replies, ...queue.map((entry) => entry.postId)]);
-  const eligible = replyEligible(collected, known, deps);
   const authors = observeAuthors(authorsIn, collected, now);
-  if (eligible.length === 0) return { accepted: [], authors };
+  if (items.length === 0) return { accepted: [], authors };
+  const [seen, queue] = await Promise.all([store.loadSeen(), store.loadReplies()]);
+  await store.saveSeen({ ...seen, replies: [...seen.replies, ...items.map((item) => item.tweet.id)] });
 
-  const classified = await classifyForReplies(deps.llm, eligible, deps.context);
-  await store.saveSeen({ ...seen, replies: [...seen.replies, ...eligible.map((item) => item.tweet.id)] });
-  const byId = new Map(eligible.map((item) => [item.tweet.id, item]));
-
-  const ranked: Array<{ item: ContentItem; entry: (typeof classified)[number]; verdict: ReturnType<typeof scoreReply> }> = [];
-  for (const entry of classified) {
-    const item = byId.get(entry.id);
-    if (!item) continue;
+  const ranked: Array<{ item: ContentItem; entry: Classification; verdict: ReturnType<typeof scoreReply> }> = [];
+  for (const item of items) {
+    const entry = classified.get(item.tweet.id);
+    if (!entry) continue;
     const relationship = getAuthor(authors, item.tweet.author.handle)?.relationshipScore ?? 0;
     const verdict = scoreReply({
       relevance: entry.relevance,

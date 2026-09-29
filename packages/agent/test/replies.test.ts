@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { regenerateSuggestions, sendReply, skipOpportunity } from "../src/replies/actions.js";
 import { renderOpportunity } from "../src/replies/format.js";
-import { runReplyPipeline } from "../src/replies/pipeline.js";
+import { runReplyPipeline, selectReplyItems } from "../src/replies/pipeline.js";
 import { runCycle } from "../src/run.js";
-import { FakeLlm, FakeX, item, NOW, setup, tweet } from "./helpers.js";
+import { classification, classified, FakeLlm, FakeX, item, NOW, setup, tweet } from "./helpers.js";
 
 const candidates = [
   item(tweet("20", "fan", "We just launched v2!"), "timeline"),
@@ -14,22 +14,25 @@ const candidates = [
   item(tweet("25", "news", "eleição"), "trends")
 ];
 
-const classifyReplies = () => ({ items: [
-  { id: "20", relevance: 0.6, value: 0.1, valueKind: "none", conversation: 0.3, reason: "só daria para elogiar" },
-  { id: "25", relevance: 0.1, value: 0, valueKind: "none", conversation: 0.2, reason: "política" },
-  { id: "21", relevance: 0.95, value: 0.9, valueKind: "technical", conversation: 0.8, reason: "detalhe técnico sobre fila em Postgres" },
-  { id: "24", relevance: 0.8, value: 0.8, valueKind: "question", conversation: 0.9, reason: "pergunta sobre o SaaS dele" }
-] });
+const scores = classified(
+  classification("20", { relevance: 0.6, value: 0.1, conversation: 0.3, reason: "só daria para elogiar" }),
+  classification("25", { relevance: 0.1, conversation: 0.2, reason: "política" }),
+  classification("21", { relevance: 0.95, value: 0.9, valueKind: "technical", conversation: 0.8, reason: "detalhe técnico sobre fila em Postgres" }),
+  classification("24", { relevance: 0.8, value: 0.8, valueKind: "question", conversation: 0.9, reason: "pergunta sobre o SaaS dele" })
+);
+
+async function replyRun(deps: Parameters<typeof runReplyPipeline>[0]) {
+  return runReplyPipeline(deps, await selectReplyItems(deps, candidates), scores, candidates, {});
+}
 
 describe("reply pipeline", () => {
   it("asks whether there is value to add, queues suggestions and never publishes", async () => {
     const { store, log, lines, config, context } = await setup();
     const fake = new FakeLlm({
-      classifyReplies,
       suggest: (prompt) => ({ replies: prompt.includes("@dba") ? ["totally agree", "FOR UPDATE SKIP LOCKED makes Postgres a fine queue until a few thousand jobs per second", "SKIP LOCKED plus a partial index on pending rows goes a long way"] : ["great post"] })
     });
     const x = new FakeX();
-    const { accepted, authors } = await runReplyPipeline({ llm: fake, store, log, agent: config.agent, context, now: NOW }, candidates, {});
+    const { accepted, authors } = await replyRun({ llm: fake, store, log, agent: config.agent, context, now: NOW });
     expect(accepted.map((entry) => entry.postId)).toEqual(["21"]);
     expect(accepted[0]?.suggestedReplies).toHaveLength(2);
     expect(accepted[0]).toMatchObject({ author: "dba", status: "pending", valueKind: "technical" });
@@ -46,8 +49,8 @@ describe("reply pipeline", () => {
 
   it("requires explicit send and records the interaction; skip and regenerate work on pending entries", async () => {
     const { store, log, config, context } = await setup();
-    const fake = new FakeLlm({ classifyReplies, suggest: () => ({ replies: ["SKIP LOCKED makes Postgres a decent queue for most apps", "what volume are you expecting per second?"] }) });
-    await runReplyPipeline({ llm: fake, store, log, agent: config.agent, context, now: NOW }, candidates, {});
+    const fake = new FakeLlm({ suggest: () => ({ replies: ["SKIP LOCKED makes Postgres a decent queue for most apps", "what volume are you expecting per second?"] }) });
+    await replyRun({ llm: fake, store, log, agent: config.agent, context, now: NOW });
     const x = new FakeX();
     expect(renderOpportunity((await store.loadReplies())[0]!)).toContain("x replies send 21 --suggestion 1");
     const sent = await sendReply({ x, store, log, now: NOW }, "21", { suggestion: 2 });
@@ -68,9 +71,11 @@ describe("agent cycle", () => {
     const { store, log, config } = await setup((c) => { c.agent.handle = "carloos_dev"; });
     const x = new FakeX({ timeline: [tweet("12", "dhh", "agents writing code need adversarial review"), tweet("21", "dba", "Is Postgres good enough as a job queue?")] });
     const fake = new FakeLlm({
-      classifyPosts: () => ({ items: [{ id: "12", relevance: 0.9, topic: "review", angle: "revisão vira teste", originality: 0.8 }, { id: "21", relevance: 0.2, topic: "q", angle: "", originality: 0 }] }),
+      classify: () => ({ items: [
+        { id: "12", relevance: 0.9, topic: "review", angle: "revisão vira teste", originality: 0.8, value: 0.2, valueKind: "none", conversation: 0.5, reason: "nada" },
+        { id: "21", relevance: 0.95, topic: "fila em postgres", angle: "", originality: 0, value: 0.9, valueKind: "technical", conversation: 0.8, reason: "fila em Postgres" }
+      ] }),
       draft: () => ({ post: "revisar código de agente linha por linha não escala", quality: 0.8, reason: "ok" }),
-      classifyReplies: () => ({ items: [{ id: "21", relevance: 0.95, value: 0.9, valueKind: "technical", conversation: 0.8, reason: "fila em Postgres" }, { id: "12", relevance: 0.9, value: 0.2, valueKind: "none", conversation: 0.5, reason: "nada" }] }),
       suggest: () => ({ replies: ["SKIP LOCKED makes Postgres a decent queue for most apps"] })
     });
     const embeds: string[] = [];
@@ -84,5 +89,7 @@ describe("agent cycle", () => {
     expect(embeds).toEqual([expect.stringMatching(/^post na fila editorial/), expect.stringMatching(/^post seria publicado \(dry-run\)/), expect.stringMatching(/^Reply opportunity — \d+\/100 · @dba/)]);
     // Watchlist and conversations are empty, so only trends (2 queries) and topics (1) hit search.
     expect(x.searches).toHaveLength(3);
+    // Both flows share a single classification call.
+    expect(fake.calls).toEqual(["classify", "draft", "suggest"]);
   });
 });

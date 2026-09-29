@@ -27,6 +27,8 @@ export interface LlmUsage {
 export interface ClaudeCliOptions {
   binary?: string;
   model?: string;
+  /** Picks a model per pipeline step (the completion label); falls back to model. */
+  modelFor?: (label: string) => string | undefined;
   timeoutMs?: number;
   cwd?: string;
   onUsage?: (usage: LlmUsage) => void | Promise<void>;
@@ -76,9 +78,10 @@ export class ClaudeCliLlm implements Llm {
       "--json-schema", JSON.stringify(jsonSchema),
       "--tools", "",
       "--strict-mcp-config",
-      "--no-session-persistence",
-      ...(this.options.model ? ["--model", this.options.model] : [])
+      "--no-session-persistence"
     ];
+    const model = this.options.modelFor?.(label) || this.options.model;
+    if (model) args.push("--model", model);
     return new Promise<T>((resolve, reject) => {
       const child = execFile(this.options.binary ?? defaultBinary(), args, {
         cwd: this.options.cwd ?? homedir(),

@@ -6,6 +6,7 @@ import type { Notification, Tweet } from "@open-x/shared";
 import type { z } from "zod";
 import type { Llm } from "../src/llm.js";
 import { decisionLog } from "../src/log.js";
+import type { Classification } from "../src/scoring/classify.js";
 import { AgentStore } from "../src/store.js";
 import type { ContentItem, SourceName, XGateway } from "../src/types.js";
 
@@ -28,11 +29,11 @@ type Handler = (prompt: string) => unknown;
 /** Answers by prompt kind; each handler receives the full prompt so tests can key on item ids. */
 export class FakeLlm implements Llm {
   calls: string[] = [];
-  constructor(private readonly handlers: Partial<Record<"classifyPosts" | "draft" | "classifyReplies" | "suggest", Handler>>) {}
+  constructor(private readonly handlers: Partial<Record<"classify" | "draft" | "suggest", Handler>>) {}
 
   async complete<T>(prompt: string, schema: z.ZodType<T>): Promise<T> {
-    const kind = prompt.includes("INSPIRAÇÃO") ? "classifyPosts" : prompt.includes("Escreva UM post") ? "draft"
-      : prompt.includes("ENTRAR NA CONVERSA") ? "classifyReplies" : prompt.includes("Sugira até") ? "suggest" : undefined;
+    const kind = prompt.includes("INSPIRAÇÃO") ? "classify" : prompt.includes("Escreva UM post") ? "draft"
+      : prompt.includes("Sugira até") ? "suggest" : undefined;
     if (!kind) throw new Error("unexpected prompt");
     this.calls.push(kind);
     const handler = this.handlers[kind];
@@ -55,6 +56,15 @@ export class FakeX implements XGateway {
   async notifications(): Promise<Notification[]> { return this.data.notifications ?? []; }
   async post(text: string): Promise<Tweet> { this.posted.push(text); return tweet(`p${this.posted.length}`, "carloos_dev", text); }
   async reply(tweetId: string, text: string): Promise<Tweet> { this.replied.push({ tweetId, text }); return tweet(`r${this.replied.length}`, "carloos_dev", text, { in_reply_to: tweetId }); }
+}
+
+/** Classification with neutral defaults for the side a test does not care about. */
+export function classification(id: string, values: Partial<Classification>): Classification {
+  return { id, relevance: 0, topic: "", angle: "", originality: 0, value: 0, valueKind: "none", conversation: 0, reason: "", ...values };
+}
+
+export function classified(...entries: Classification[]): Map<string, Classification> {
+  return new Map(entries.map((entry) => [entry.id, entry]));
 }
 
 export async function setup(overrides: (config: Config) => void = () => undefined) {

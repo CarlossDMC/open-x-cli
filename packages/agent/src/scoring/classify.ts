@@ -4,79 +4,34 @@ import { listItems, preamble, type PromptContext } from "../prompt.js";
 import type { ContentItem, ValueKind } from "../types.js";
 
 const unit = z.number().min(0).max(1);
+const VALUE_KINDS = ["experience", "technical", "counterpoint", "example", "complement", "question", "none"] as const;
 
-export interface PostClassification {
+/** One model judgement per collected post, used by both the post flow and the reply flow. */
+export interface Classification {
   id: string;
+  /** How much the subject matters to the account's topics. */
   relevance: number;
   topic: string;
-  /** The account's own take; empty when there is nothing to add beyond repeating the news. */
+  /** Post flow: the account's own angle; empty when it could only repeat the news or agree. */
   angle: string;
   originality: number;
-}
-
-const PostClassificationSchema = z.object({
-  items: z.array(z.object({ id: z.string(), relevance: unit, topic: z.string(), angle: z.string(), originality: unit }))
-});
-
-const POST_JSON_SCHEMA = {
-  type: "object",
-  properties: {
-    items: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          id: { type: "string" },
-          relevance: { type: "number", minimum: 0, maximum: 1 },
-          topic: { type: "string" },
-          angle: { type: "string" },
-          originality: { type: "number", minimum: 0, maximum: 1 }
-        },
-        required: ["id", "relevance", "topic", "angle", "originality"],
-        additionalProperties: false
-      }
-    }
-  },
-  required: ["items"],
-  additionalProperties: false
-};
-
-/** Scores collected posts as inspiration for an original post: niche relevance and whether the account has its own angle. */
-export async function classifyForPosts(llm: Llm, items: ContentItem[], context: PromptContext): Promise<PostClassification[]> {
-  if (items.length === 0) return [];
-  const prompt = `${preamble(context)}
-
-Você está avaliando posts de outras pessoas como INSPIRAÇÃO para um post próprio da conta (não é para responder a eles).
-Para cada item devolva:
-- relevance (0..1): quanto o assunto importa para os temas da conta. Meme, política, fofoca, anúncio e assunto fora do nicho ficam abaixo de 0.3.
-- topic: o assunto em até 6 palavras.
-- angle: o ângulo PRÓPRIO que a conta teria, em uma frase curta — uma opinião, uma consequência de segunda ordem, uma ligação com o que ela constrói. Deixe "" se só daria para repetir a notícia ou concordar.
-- originality (0..1): quanto esse ângulo acrescenta algo que o post original não diz. 0 quando angle for "".
-Seja exigente: a maioria dos itens não deve render post.
-
-Itens:
-${listItems(items)}`;
-  const result = await llm.complete(prompt, PostClassificationSchema, POST_JSON_SCHEMA, "classify-posts");
-  const known = new Set(items.map((item) => item.tweet.id));
-  return result.items.filter((item) => known.has(item.id));
-}
-
-export interface ReplyClassification {
-  id: string;
-  relevance: number;
+  /** Reply flow: whether a reply would add something useful, and what kind of value. */
   value: number;
   valueKind: ValueKind | "none";
   conversation: number;
   reason: string;
 }
 
-const VALUE_KINDS = ["experience", "technical", "counterpoint", "example", "complement", "question", "none"] as const;
-
-const ReplyClassificationSchema = z.object({
-  items: z.array(z.object({ id: z.string(), relevance: unit, value: unit, valueKind: z.enum(VALUE_KINDS), conversation: unit, reason: z.string() }))
+const ClassificationSchema = z.object({
+  items: z.array(z.object({
+    id: z.string(), relevance: unit, topic: z.string(), angle: z.string(), originality: unit,
+    value: unit, valueKind: z.enum(VALUE_KINDS), conversation: unit, reason: z.string()
+  }))
 });
 
-const REPLY_JSON_SCHEMA = {
+const number01 = { type: "number", minimum: 0, maximum: 1 };
+
+const CLASSIFICATION_JSON_SCHEMA = {
   type: "object",
   properties: {
     items: {
@@ -85,13 +40,16 @@ const REPLY_JSON_SCHEMA = {
         type: "object",
         properties: {
           id: { type: "string" },
-          relevance: { type: "number", minimum: 0, maximum: 1 },
-          value: { type: "number", minimum: 0, maximum: 1 },
+          relevance: number01,
+          topic: { type: "string" },
+          angle: { type: "string" },
+          originality: number01,
+          value: number01,
           valueKind: { type: "string", enum: [...VALUE_KINDS] },
-          conversation: { type: "number", minimum: 0, maximum: 1 },
+          conversation: number01,
           reason: { type: "string", maxLength: 120 }
         },
-        required: ["id", "relevance", "value", "valueKind", "conversation", "reason"],
+        required: ["id", "relevance", "topic", "angle", "originality", "value", "valueKind", "conversation", "reason"],
         additionalProperties: false
       }
     }
@@ -100,23 +58,36 @@ const REPLY_JSON_SCHEMA = {
   additionalProperties: false
 };
 
-/** Answers "do we have something genuinely useful to add?" for each post, before any reply is written. */
-export async function classifyForReplies(llm: Llm, items: ContentItem[], context: PromptContext): Promise<ReplyClassification[]> {
-  if (items.length === 0) return [];
+/**
+ * Scores every collected post once, from both angles: as INSPIRATION for an original post and as a conversation the
+ * account could join. A single call per cycle instead of one per flow.
+ */
+export async function classifyItems(llm: Llm, items: ContentItem[], context: PromptContext): Promise<Map<string, Classification>> {
+  if (items.length === 0) return new Map();
   const prompt = `${preamble(context)}
 
-Você está procurando posts em que a conta poderia ENTRAR NA CONVERSA com um reply. Nada será publicado automaticamente.
-Para cada item devolva:
-- relevance (0..1): quanto o assunto é dos temas da conta.
+Avalie cada post de outras pessoas por dois lados. Nada será publicado a partir desta avaliação.
+
+Comum:
+- relevance (0..1): quanto o assunto importa para os temas da conta. Meme, política, fofoca, anúncio e assunto fora do nicho ficam abaixo de 0.3.
+- topic: o assunto em até 6 palavras.
+
+A) Como INSPIRAÇÃO para um post próprio da conta (não é para responder ao post):
+- angle: o ângulo PRÓPRIO que a conta teria, em uma frase curta — uma opinião, uma consequência de segunda ordem, uma ligação com o que ela constrói. Deixe "" se só daria para repetir a notícia ou concordar.
+- originality (0..1): quanto esse ângulo acrescenta algo que o post não diz. 0 quando angle for "".
+
+B) Como conversa em que a conta poderia ENTRAR com um reply:
 - value (0..1): quanto a conta teria algo realmente útil para acrescentar.
-- valueKind: o tipo desse valor — experience (experiência pessoal relevante e verdadeira), technical (detalhe técnico), counterpoint (contra-argumento), example (exemplo concreto), complement (informação complementar), question (pergunta genuína baseada no contexto), ou none.
+- valueKind: experience (experiência pessoal relevante e verdadeira), technical (detalhe técnico), counterpoint (contra-argumento), example (exemplo concreto), complement (informação complementar), question (pergunta genuína baseada no contexto), ou none.
   Use none e value abaixo de 0.3 quando só daria para elogiar, concordar ("great post", "totally agree") ou responder sem conteúdo.
-- conversation (0..1): chance de o reply gerar conversa de verdade (post com discussão aberta, autor que responde, pergunta no ar). Post de anúncio, meme e post com milhares de replies valem pouco.
-- reason: motivo curto em até 12 palavras, por exemplo "detalhe técnico sobre índices em Postgres".
+- conversation (0..1): chance de o reply gerar conversa de verdade (discussão aberta, autor que responde, pergunta no ar). Anúncio, meme e post com milhares de replies valem pouco.
+- reason: motivo curto do reply em até 12 palavras, por exemplo "detalhe técnico sobre índices em Postgres".
+
+Seja exigente nos dois lados: a maioria dos itens não deve render post nem reply.
 
 Itens:
 ${listItems(items)}`;
-  const result = await llm.complete(prompt, ReplyClassificationSchema, REPLY_JSON_SCHEMA, "classify-replies");
+  const result = await llm.complete(prompt, ClassificationSchema, CLASSIFICATION_JSON_SCHEMA, "classify");
   const known = new Set(items.map((item) => item.tweet.id));
-  return result.items.filter((item) => known.has(item.id));
+  return new Map(result.items.filter((entry) => known.has(entry.id)).map((entry) => [entry.id, entry]));
 }

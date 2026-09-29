@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs a systemd user timer that runs autopost.mjs:
-# every hour from 07:00 to 23:00, and at 01:00 and 04:00 overnight (local time).
+# every two hours from 08:00 to 22:00 (local time), matching the Docker scheduler default.
 #
 #   scripts/autopost/install.sh            install and enable
 #   scripts/autopost/install.sh --disable  stop and disable (units are kept)
@@ -51,8 +51,7 @@ cat > "$UNIT_DIR/$NAME.timer" <<EOF
 Description=open-x autopost schedule
 
 [Timer]
-OnCalendar=*-*-* 07..23:00:00
-OnCalendar=*-*-* 01,04:00:00
+OnCalendar=*-*-* 08..22/2:00:00
 Persistent=false
 
 [Install]

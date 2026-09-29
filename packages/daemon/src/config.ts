@@ -66,8 +66,10 @@ const AgentSchema = z.object({
     "AI agents", "LLM", "SaaS", "startup", "database", "Postgres", "ERP", "build in public", "indie hacker", "software engineering"
   ]),
   watchlist: z.array(z.string().regex(/^@?\w{1,15}$/)).default([]),
-  /** Model for `claude -p`; empty uses the Claude Code default. */
+  /** Model that writes posts and reply suggestions; empty uses the Claude Code default. */
   model: z.string().default(""),
+  /** Model that classifies collected posts, the largest and most frequent call; empty uses the Claude Code default. */
+  classifyModel: z.string().default("claude-sonnet-5-5"),
   posts: z.object({
     enabled: z.boolean().default(true),
     /** When false, candidates wait in the editorial queue for `x posts publish`. */

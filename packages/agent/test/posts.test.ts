@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { runPostPipeline } from "../src/posts/pipeline.js";
+import { runPostPipeline, selectPostItems } from "../src/posts/pipeline.js";
 import { cadenceBlock, publishCandidate, publishDue, skipCandidate } from "../src/posts/publisher.js";
 import type { PostCandidate } from "../src/types.js";
-import { FakeLlm, FakeX, item, NOW, setup, tweet } from "./helpers.js";
+import { classification, classified, FakeLlm, FakeX, item, NOW, setup, tweet } from "./helpers.js";
 
 const items = [
   item(tweet("10", "meme", "lol", { metrics: { likes: 9000, reposts: 0, replies: 0, views: 0 } }), "timeline"),
@@ -10,48 +10,46 @@ const items = [
   item(tweet("12", "dhh", "agents writing code need adversarial review"), "trends")
 ];
 
+const scores = classified(
+  classification("10", { relevance: 0.1, topic: "meme" }),
+  classification("11", { relevance: 0.9, topic: "postgres 19" }),
+  classification("12", { relevance: 0.9, topic: "review de código de agente", angle: "revisão vira teste + outro agente", originality: 0.8 })
+);
+
 function llm(draft: string | null = "revisar código de agente linha por linha não escala") {
-  return new FakeLlm({
-    classifyPosts: () => ({ items: [
-      { id: "10", relevance: 0.1, topic: "meme", angle: "", originality: 0 },
-      { id: "11", relevance: 0.9, topic: "postgres 19", angle: "", originality: 0 },
-      { id: "12", relevance: 0.9, topic: "review de código de agente", angle: "revisão vira teste + outro agente", originality: 0.8 }
-    ] }),
-    draft: () => ({ post: draft, quality: 0.8, reason: "opinião própria" })
-  });
+  return new FakeLlm({ draft: () => ({ post: draft, quality: 0.8, reason: "opinião própria" }) });
 }
 
 describe("post pipeline", () => {
   it("skips irrelevant trends and posts without an own angle, and queues the rest", async () => {
     const { store, log, lines, config, context } = await setup();
     const fake = llm();
-    const queued = await runPostPipeline({ llm: fake, store, log, agent: config.agent, context, now: NOW }, items);
+    const deps = { llm: fake, store, log, agent: config.agent, context, now: NOW };
+    const queued = await runPostPipeline(deps, await selectPostItems(deps, items), scores);
     expect(queued).toHaveLength(1);
     expect(queued[0]).toMatchObject({ status: "queued", topic: "review de código de agente", basedOn: ["https://x.com/dhh/status/12"] });
     expect(queued[0]?.scores.final).toBeCloseTo(0.4 * 0.9 + 0.35 * 0.8 + 0.25 * 0.8);
     expect(lines.join("\n")).toMatch(/trend skipped: score 0\.10, relevance too low \[@meme\/10\]/);
     expect(lines.join("\n")).toMatch(/post skipped: score 0\.00, no original angle \[@news\/11\]/);
     expect(lines.join("\n")).toMatch(/post queued: score 0\.84/);
-    expect(fake.calls).toEqual(["classifyPosts", "draft"]);
+    expect(fake.calls).toEqual(["draft"]);
   });
 
-  it("scores each collected post only once", async () => {
+  it("selects each collected post only once", async () => {
     const { store, log, config, context } = await setup();
-    const fake = llm();
-    await runPostPipeline({ llm: fake, store, log, agent: config.agent, context, now: NOW }, items);
-    const again = await runPostPipeline({ llm: fake, store, log, agent: config.agent, context, now: NOW }, items);
-    expect(again).toEqual([]);
-    expect(fake.calls).toEqual(["classifyPosts", "draft"]);
+    const deps = { llm: llm(), store, log, agent: config.agent, context, now: NOW };
+    await runPostPipeline(deps, await selectPostItems(deps, items), scores);
+    expect(await selectPostItems(deps, items)).toEqual([]);
   });
 
   it("returns DO_NOT_POST when the model declines or the draft duplicates a recent post", async () => {
     const declined = await setup();
-    expect(await runPostPipeline({ llm: llm(null), store: declined.store, log: declined.log, agent: declined.config.agent, context: declined.context, now: NOW }, items)).toEqual([]);
+    expect(await runPostPipeline({ llm: llm(null), store: declined.store, log: declined.log, agent: declined.config.agent, context: declined.context, now: NOW }, items, scores)).toEqual([]);
     expect(declined.lines.join("\n")).toMatch(/post skipped: .*model declined to draft/);
 
     const dup = await setup();
     await dup.store.savePosts([{ id: "old", createdAt: NOW.toISOString(), status: "published", draft: "revisar código de agente linha por linha não escala", topic: "", angle: "", basedOn: [], source: "trends", scores: { relevance: 1, originality: 1, quality: 1, duplication: 0, final: 1 }, reason: "", decidedAt: NOW.toISOString() }]);
-    expect(await runPostPipeline({ llm: llm(), store: dup.store, log: dup.log, agent: dup.config.agent, context: dup.context, now: NOW }, items)).toEqual([]);
+    expect(await runPostPipeline({ llm: llm(), store: dup.store, log: dup.log, agent: dup.config.agent, context: dup.context, now: NOW }, items, scores)).toEqual([]);
     expect(dup.lines.join("\n")).toMatch(/post skipped: .*duplicate of a recent post/);
   });
 });

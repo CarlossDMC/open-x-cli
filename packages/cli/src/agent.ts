@@ -51,9 +51,14 @@ async function runtime(): Promise<Runtime> {
   return { config, store, client, x: daemonGateway(client), log: decisionLog(store) };
 }
 
+/** Classification runs on agent.classifyModel; writing (drafts, suggestions) on AUTOPOST_MODEL or agent.model. */
 function llm(config: Config, store = new AgentStore()): ClaudeCliLlm {
-  const model = process.env.AUTOPOST_MODEL || config.agent.model;
-  return new ClaudeCliLlm({ ...(model ? { model } : {}), onUsage: (usage) => store.appendUsage(usage) });
+  const writeModel = process.env.AUTOPOST_MODEL || config.agent.model;
+  return new ClaudeCliLlm({
+    ...(writeModel ? { model: writeModel } : {}),
+    modelFor: (label) => (label === "classify" ? config.agent.classifyModel || undefined : undefined),
+    onUsage: (usage) => store.appendUsage(usage)
+  });
 }
 
 const print = (value: string): void => { process.stdout.write(`${value}\n`); };

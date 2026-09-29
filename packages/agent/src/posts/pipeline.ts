@@ -3,7 +3,7 @@ import type { AgentConfig } from "@open-x/daemon";
 import type { Llm } from "../llm.js";
 import type { DecisionLog } from "../log.js";
 import type { PromptContext } from "../prompt.js";
-import { classifyForPosts } from "../scoring/classify.js";
+import type { Classification } from "../scoring/classify.js";
 import { scorePost } from "../scoring/scores.js";
 import type { AgentStore } from "../store.js";
 import type { ContentItem, PostCandidate, SourceName } from "../types.js";
@@ -31,30 +31,33 @@ export function recentPostTexts(posts: PostCandidate[]): string[] {
   return posts.filter((post) => post.status === "published" || post.status === "queued").slice(-RECENT_POSTS_COMPARED).map((post) => post.draft);
 }
 
+/** Collected posts the post flow has not evaluated yet, most liked first. */
+export async function selectPostItems(deps: Pick<PipelineDeps, "store" | "agent" | "now">, collected: ContentItem[]): Promise<ContentItem[]> {
+  const seen = new Set((await deps.store.loadSeen()).posts);
+  return collected
+    .filter((item) => POST_SOURCES.includes(item.source) && !seen.has(item.tweet.id))
+    .filter((item) => !item.tweet.created_at || deps.now.getTime() - Date.parse(item.tweet.created_at) <= MAX_ITEM_AGE_HOURS * 3_600_000)
+    .sort((a, b) => b.tweet.metrics.likes - a.tweet.metrics.likes)
+    .slice(0, deps.agent.posts.maxItemsPerRun);
+}
+
 /**
  * trend/content → niche relevance → own angle → draft (with quality) → validation → duplication → editorial queue.
- * Every item that stops early is logged with the rule that stopped it; nothing is generated just to keep a cadence.
+ * `items` come from selectPostItems and `classified` from classifyItems. Every item that stops early is logged with the
+ * rule that stopped it; nothing is generated just to keep a cadence.
  */
-export async function runPostPipeline(deps: PipelineDeps, collected: ContentItem[]): Promise<PostCandidate[]> {
-  const { agent, log, store, now } = deps;
+export async function runPostPipeline(deps: PipelineDeps, items: ContentItem[], classified: Map<string, Classification>): Promise<PostCandidate[]> {
+  const { agent, log, store } = deps;
+  const now = deps.now;
   const rules = agent.scoring.post;
+  if (items.length === 0) return [];
   const seen = await store.loadSeen();
-  const seenIds = new Set(seen.posts);
-  const fresh = collected
-    .filter((item) => POST_SOURCES.includes(item.source) && !seenIds.has(item.tweet.id))
-    .filter((item) => !item.tweet.created_at || now.getTime() - Date.parse(item.tweet.created_at) <= MAX_ITEM_AGE_HOURS * 3_600_000)
-    .sort((a, b) => b.tweet.metrics.likes - a.tweet.metrics.likes)
-    .slice(0, agent.posts.maxItemsPerRun);
-  if (fresh.length === 0) return [];
-
-  const classified = await classifyForPosts(deps.llm, fresh, deps.context);
-  await store.saveSeen({ ...seen, posts: [...seen.posts, ...fresh.map((item) => item.tweet.id)] });
-  const byId = new Map(fresh.map((item) => [item.tweet.id, item]));
+  await store.saveSeen({ ...seen, posts: [...seen.posts, ...items.map((item) => item.tweet.id)] });
 
   const promising: Array<{ item: ContentItem; relevance: number; originality: number; angle: string; topic: string }> = [];
-  for (const entry of classified) {
-    const item = byId.get(entry.id);
-    if (!item) continue;
+  for (const item of items) {
+    const entry = classified.get(item.tweet.id);
+    if (!entry) continue;
     if (entry.relevance < rules.minRelevance) {
       await log.record("trend-skipped", subject(item), "relevance too low", entry.relevance, { topic: entry.topic });
     } else if (!entry.angle.trim() || entry.originality < rules.minOriginality) {

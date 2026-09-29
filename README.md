@@ -115,7 +115,7 @@ Limitações que o diagnóstico continua reportando, em vez de mascarar:
 ```
 fontes (trends, timeline, watchlist, menções, tópicos, conversas com autores conhecidos)
   → collectors (leituras pelo daemon, sem IA)
-  → classificação por IA (claude -p sem tools; recebe o conteúdo já coletado)
+  → uma classificação por IA por ciclo para os dois fluxos (claude -p sem tools, Sonnet; recebe o conteúdo já coletado)
   → scoring em código (pesos e thresholds de config.agent.scoring)
   ├─ posts:   relevância → ângulo próprio → draft + qualidade → validação → duplicidade → fila editorial → publicação quando a cadência permite
   └─ replies: relevância, valor, conversa (IA) + frescor, relação (código) → score final → até 3 sugestões → fila de aprovação
@@ -127,6 +127,7 @@ Posts não nascem de tendência: cada item para no primeiro critério que falhar
 x agent run [--posts|--replies] [--dry-run]   # um ciclo; o agendador chama isso
 x agent log                                    # decisões recentes com motivo curto
 x agent authors                                # memória de autores
+x agent usage                                  # tokens e custo estimado por dia e por etapa
 x posts list | publish <id> | skip <id>        # fila editorial
 x replies list                                 # oportunidades pendentes por score
 x replies show <post-id>                       # texto, motivo, scores e sugestões
@@ -134,7 +135,7 @@ x replies send <post-id> [--suggestion N | --text "..."] [--dry-run]
 x replies skip <post-id> | regenerate <post-id>
 ```
 
-Configuração em `config.json`, seção `agent`: `handle`, `topics`, `searchTerms`, `watchlist`, `model`, `posts` (`autoPublish`, `minIntervalMinutes`, `maxPerDay`, `candidateTtlHours`), `replies` (`maxOpportunitiesPerRun`, `maxAgeHours`, `minLikes`) e `scoring`:
+Configuração em `config.json`, seção `agent`: `handle`, `topics`, `searchTerms`, `watchlist`, `model` (escrita: drafts e sugestões; vazio usa o padrão do Claude Code), `classifyModel` (classificação, padrão `claude-sonnet-5-5`), `posts` (`autoPublish`, `minIntervalMinutes`, `maxPerDay`, `candidateTtlHours`), `replies` (`maxOpportunitiesPerRun`, `maxAgeHours`, `minLikes`) e `scoring`:
 
 - `scoring.post`: `weights` (relevance 0.4, originality 0.35, quality 0.25), `duplicationPenalty`, `duplicateSimilarity`, `minRelevance`, `minOriginality`, `minScore`;
 - `scoring.reply`: `weights` (relevance 0.35, value 0.3, conversation 0.2, freshness 0.15), `minRelevance`, `minValue`, `minScore`, `freshnessHalfLifeHours`, `relationshipBoost`.
@@ -148,7 +149,7 @@ Os pesos de cada fluxo precisam somar 1. Tudo fica em `~/.config/open-x/agent/`:
 A imagem (`Dockerfile`, baseada em `mcr.microsoft.com/playwright:v1.63.0-noble`) traz o Chromium do Playwright, o projeto compilado e o Claude Code. O `docker-compose.yml` sobe dois serviços com a mesma imagem:
 
 - `daemon`: o daemon com o Chromium headless;
-- `autopost`: o agendador (`scripts/autopost/scheduler.mjs`), que roda o `autopost.mjs` nas horas de `AUTOPOST_HOURS`. Ele fala com o daemon pela rede interna do compose (`OPEN_X_DAEMON_HOST=daemon`); o daemon escuta nessa rede (`OPEN_X_BIND_HOST=0.0.0.0`), nenhuma porta é publicada no host e toda conexão exige o token interno.
+- `autopost`: o agendador (`scripts/autopost/scheduler.mjs`), que roda o `autopost.mjs` nas horas de `AUTOPOST_HOURS` (padrão `8-22/2`: a cada 2 h, das 8h às 22h). Ele fala com o daemon pela rede interna do compose (`OPEN_X_DAEMON_HOST=daemon`); o daemon escuta nessa rede (`OPEN_X_BIND_HOST=0.0.0.0`), nenhuma porta é publicada no host e toda conexão exige o token interno.
 
 Configuração, perfil do navegador (login do X) e logs ficam em `./data`, montado em `/home/pwuser/.config/open-x`.
 

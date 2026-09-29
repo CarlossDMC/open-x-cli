@@ -4,6 +4,8 @@ import { nextRun, parseHours } from "./scheduler.mjs";
 describe("autopost scheduler", () => {
   it("parses hour lists and ranges", () => {
     expect([...parseHours("1,4,7-9")]).toEqual([1, 4, 7, 8, 9]);
+    expect([...parseHours("8-22/2")]).toEqual([8, 10, 12, 14, 16, 18, 20, 22]);
+    expect(() => parseHours("8-22/0")).toThrow();
     expect(() => parseHours("25")).toThrow();
     expect(() => parseHours("9-7")).toThrow();
     expect(() => parseHours("")).toThrow();

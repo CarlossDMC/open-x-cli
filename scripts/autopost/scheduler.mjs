@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Runs autopost.mjs on the hour for the hours in AUTOPOST_HOURS (default "1,4,7-23") in AUTOPOST_TZ.
+// Runs autopost.mjs on the hour for the hours in AUTOPOST_HOURS (default "8-22/2": every two hours from 08:00 to 22:00)
+// in AUTOPOST_TZ.
 // Used inside Docker, where there is no systemd timer. AUTOPOST_DRY_RUN=1 generates without publishing.
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -7,16 +8,17 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-/** Parses "1,4,7-23" into a set of hours. */
+/** Parses "1,4,7-23" or "8-22/2" (range with step) into a set of hours. */
 export function parseHours(spec) {
   const hours = new Set();
   for (const part of spec.split(",").map((value) => value.trim()).filter(Boolean)) {
-    const range = part.match(/^(\d{1,2})(?:-(\d{1,2}))?$/);
+    const range = part.match(/^(\d{1,2})(?:-(\d{1,2}))?(?:\/(\d{1,2}))?$/);
     if (!range) throw new Error(`Invalid hour spec "${part}"`);
     const start = Number(range[1]);
     const end = Number(range[2] ?? range[1]);
-    if (start > 23 || end > 23 || end < start) throw new Error(`Invalid hour range "${part}"`);
-    for (let hour = start; hour <= end; hour += 1) hours.add(hour);
+    const step = Number(range[3] ?? 1);
+    if (start > 23 || end > 23 || end < start || step < 1) throw new Error(`Invalid hour range "${part}"`);
+    for (let hour = start; hour <= end; hour += step) hours.add(hour);
   }
   if (hours.size === 0) throw new Error("No hours configured");
   return hours;
@@ -47,7 +49,7 @@ function runOnce(dryRun) {
 
 async function main() {
   const timeZone = process.env.AUTOPOST_TZ ?? "America/Sao_Paulo";
-  const hours = parseHours(process.env.AUTOPOST_HOURS ?? "1,4,7-23");
+  const hours = parseHours(process.env.AUTOPOST_HOURS ?? "8-22/2");
   const dryRun = process.env.AUTOPOST_DRY_RUN === "1";
   let stopping = false;
   let wake;

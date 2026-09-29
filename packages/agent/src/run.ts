@@ -2,11 +2,12 @@ import type { Config, DiscordEmbed } from "@open-x/daemon";
 import { collect } from "./collectors/index.js";
 import type { Llm } from "./llm.js";
 import type { DecisionLog } from "./log.js";
-import { POST_SOURCES, runPostPipeline } from "./posts/pipeline.js";
+import { POST_SOURCES, runPostPipeline, selectPostItems } from "./posts/pipeline.js";
 import { publishDue, type PublishOutcome } from "./posts/publisher.js";
 import type { PromptContext } from "./prompt.js";
 import { knownAuthors, observeAuthors } from "./relationships/authors.js";
-import { REPLY_SOURCES, runReplyPipeline } from "./replies/pipeline.js";
+import { REPLY_SOURCES, runReplyPipeline, selectReplyItems } from "./replies/pipeline.js";
+import { classifyItems } from "./scoring/classify.js";
 import type { AgentStore } from "./store.js";
 import type { PostCandidate, ReplyOpportunity, SourceName, XGateway } from "./types.js";
 
@@ -98,14 +99,20 @@ export async function runCycle(deps: CycleDeps, options: { flows: Flow[]; dryRun
     await deps.notify?.(embed).catch((error: unknown) => process.stderr.write(`discord notification failed: ${error instanceof Error ? error.message : String(error)}\n`));
   };
 
+  // Both flows share one classification call over the union of what each still needs to evaluate.
+  const postItems = flows.includes("posts") ? await selectPostItems(pipeline, items) : [];
+  const replyItems = flows.includes("replies") ? await selectReplyItems(pipeline, items) : [];
+  const toClassify = [...new Map([...postItems, ...replyItems].map((item) => [item.tweet.id, item])).values()];
+  const classified = await classifyItems(deps.llm, toClassify, context);
+
   if (flows.includes("posts")) {
-    summary.queuedPosts = await runPostPipeline(pipeline, items);
+    summary.queuedPosts = await runPostPipeline(pipeline, postItems, classified);
     for (const candidate of summary.queuedPosts) await notify(postEmbed(candidate, "queued", now));
     summary.publish = await publishDue({ x: deps.x, store, log, agent: config.agent, now, dryRun: options.dryRun });
     if (summary.publish.status === "published" || summary.publish.status === "dry-run") await notify(postEmbed(summary.publish.candidate, summary.publish.status, now));
   }
   if (flows.includes("replies")) {
-    const result = await runReplyPipeline(pipeline, items, authors);
+    const result = await runReplyPipeline(pipeline, replyItems, classified, items, authors);
     summary.replyOpportunities = result.accepted;
     await store.saveAuthors(result.authors);
     for (const entry of result.accepted) await notify(replyEmbed(entry, now));
