@@ -56,7 +56,7 @@ Seja exigente: a maioria dos itens não deve render post.
 
 Itens:
 ${listItems(items)}`;
-  const result = await llm.complete(prompt, PostClassificationSchema, POST_JSON_SCHEMA);
+  const result = await llm.complete(prompt, PostClassificationSchema, POST_JSON_SCHEMA, "classify-posts");
   const known = new Set(items.map((item) => item.tweet.id));
   return result.items.filter((item) => known.has(item.id));
 }
@@ -116,7 +116,7 @@ Para cada item devolva:
 
 Itens:
 ${listItems(items)}`;
-  const result = await llm.complete(prompt, ReplyClassificationSchema, REPLY_JSON_SCHEMA);
+  const result = await llm.complete(prompt, ReplyClassificationSchema, REPLY_JSON_SCHEMA, "classify-replies");
   const known = new Set(items.map((item) => item.tweet.id));
   return result.items.filter((item) => known.has(item.id));
 }

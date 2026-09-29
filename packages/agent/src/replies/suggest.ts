@@ -49,7 +49,7 @@ Regras:
 ${STYLE_RULES}
 - Máximo de 240 caracteres cada.
 Se não der para acrescentar nada útil, devolva replies: [].`;
-  const result = await llm.complete(prompt, SuggestionSchema, SUGGESTION_JSON_SCHEMA);
+  const result = await llm.complete(prompt, SuggestionSchema, SUGGESTION_JSON_SCHEMA, "suggest-replies");
   const unique = [...new Set(result.replies.map(normalizePostText))];
   return unique.filter((reply) => validateReplyText(reply) === null).slice(0, MAX_SUGGESTIONS);
 }

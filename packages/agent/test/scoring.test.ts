@@ -2,6 +2,7 @@ import { defaultConfig } from "@open-x/daemon";
 import { describe, expect, it } from "vitest";
 import { normalizePostText, weightedLength, validatePostText, validateReplyText } from "../src/posts/validation.js";
 import { relationshipScore } from "../src/relationships/authors.js";
+import { summarizeUsage } from "../src/llm.js";
 import { freshnessScore, scorePost, scoreReply, similarity } from "../src/scoring/scores.js";
 import { NOW } from "./helpers.js";
 
@@ -70,5 +71,16 @@ describe("text validation", () => {
   it("drops replies that only praise or agree", () => {
     for (const generic of ["Great post!", "totally agree", "concordo demais", "so true 🔥", "isso"]) expect(validateReplyText(generic)).toBe("generic reply");
     expect(validateReplyText("in Postgres a partial index on status = 'pending' keeps that queue scan cheap")).toBeNull();
+  });
+});
+
+describe("usage summary", () => {
+  it("adds calls, tokens including cache, and cost per day and step", () => {
+
+    const entry = (at: string, label: string, costUsd: number) => ({ at, label, model: "m", inputTokens: 10, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 1000, costUsd, durationMs: 1 });
+    const summary = summarizeUsage([entry("2026-09-29T01:00:00Z", "classify-posts", 0.1), entry("2026-09-29T02:00:00Z", "draft-post", 0.05), entry("2026-09-30T01:00:00Z", "classify-posts", 0.1)]);
+    expect(summary.total).toEqual({ calls: 3, inputTokens: 3330, outputTokens: 15, costUsd: expect.closeTo(0.25) });
+    expect(summary.byDay["2026-09-29"]?.calls).toBe(2);
+    expect(summary.byLabel["classify-posts"]).toMatchObject({ calls: 2, costUsd: expect.closeTo(0.2) });
   });
 });

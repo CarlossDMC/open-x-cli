@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolvePaths } from "@open-x/daemon";
+import type { LlmUsage } from "./llm.js";
 import type { AuthorMemory, Decision, PostCandidate, ReplyOpportunity } from "./types.js";
 
 const LIMITS = { posts: 500, replies: 1000, seen: 5000 };
@@ -54,6 +55,20 @@ export class AgentStore {
   async appendDecision(decision: Decision): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     await appendFile(this.path("decisions.jsonl"), `${JSON.stringify(decision)}\n`, { mode: 0o600 });
+  }
+
+  async appendUsage(usage: LlmUsage): Promise<void> {
+    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    await appendFile(this.path("usage.jsonl"), `${JSON.stringify(usage)}\n`, { mode: 0o600 });
+  }
+
+  async loadUsage(): Promise<LlmUsage[]> {
+    try {
+      return (await readFile(this.path("usage.jsonl"), "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as LlmUsage);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
   }
 
   async loadDecisions(limit = 50): Promise<Decision[]> {

@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import {
-  AgentStore, chooseReplyText, ClaudeCliLlm, decisionLog, formatDecision, listOpportunities, publishCandidate, regenerateSuggestions,
+  AgentStore, chooseReplyText, summarizeUsage, ClaudeCliLlm, decisionLog, formatDecision, listOpportunities, publishCandidate, regenerateSuggestions,
   renderOpportunity, renderOpportunityLine, runCycle, sendReply, skipCandidate, skipOpportunity,
   type Flow, type PostCandidate, type XGateway
 } from "@open-x/agent";
@@ -51,9 +51,9 @@ async function runtime(): Promise<Runtime> {
   return { config, store, client, x: daemonGateway(client), log: decisionLog(store) };
 }
 
-function llm(config: Config): ClaudeCliLlm {
+function llm(config: Config, store = new AgentStore()): ClaudeCliLlm {
   const model = process.env.AUTOPOST_MODEL || config.agent.model;
-  return new ClaudeCliLlm(model ? { model } : {});
+  return new ClaudeCliLlm({ ...(model ? { model } : {}), onUsage: (usage) => store.appendUsage(usage) });
 }
 
 const print = (value: string): void => { process.stdout.write(`${value}\n`); };
@@ -71,7 +71,7 @@ export function registerAgentCommands(program: Command): void {
       const { config, store, x, log } = await runtime();
       const flows: Flow[] = options.posts || options.replies ? [...(options.posts ? ["posts" as const] : []), ...(options.replies ? ["replies" as const] : [])] : ["posts", "replies"];
       const notifier = new DiscordNotifier(config.discord);
-      const summary = await runCycle({ x, llm: llm(config), store, log, config, now: new Date(), notify: (embed) => notifier.send("actions", embed) },
+      const summary = await runCycle({ x, llm: llm(config, store), store, log, config, now: new Date(), notify: (embed) => notifier.send("actions", embed) },
         { flows, dryRun: options.dryRun ?? false, personality: config.personality.systemPrompt });
       if (options.json) return print(JSON.stringify(summary));
       print(`collected ${summary.collected} posts`);
@@ -84,6 +84,21 @@ export function registerAgentCommands(program: Command): void {
     .action(async (options: { count: string; json?: boolean }) => {
       const decisions = await new AgentStore().loadDecisions(Number.parseInt(options.count, 10) || 30);
       for (const decision of decisions) print(options.json ? JSON.stringify(decision) : `${decision.at} ${formatDecision(decision)}`);
+    });
+  agent.command("usage").description("tokens and estimated cost of claude -p calls, per day and per step")
+    .option("--days <number>", "days to show", "7").option("--json")
+    .action(async (options: { days: string; json?: boolean }) => {
+      const days = Number.parseInt(options.days, 10) || 7;
+      const since = Date.now() - days * 86_400_000;
+      const usage = (await new AgentStore().loadUsage()).filter((entry) => Date.parse(entry.at) >= since);
+      const summary = summarizeUsage(usage);
+      if (options.json) return print(JSON.stringify(summary));
+      if (usage.length === 0) return print("No claude -p calls recorded yet.");
+      print("day         calls   input+cache      output   est. USD");
+      for (const [day, total] of Object.entries(summary.byDay)) print(`${day}  ${String(total.calls).padStart(5)}  ${String(total.inputTokens).padStart(12)}  ${String(total.outputTokens).padStart(10)}   ${total.costUsd.toFixed(2).padStart(8)}`);
+      print("\nby step:");
+      for (const [label, total] of Object.entries(summary.byLabel)) print(`  ${label.padEnd(17)} ${String(total.calls).padStart(4)} calls  ${total.costUsd.toFixed(2).padStart(7)} USD  avg ${(total.costUsd / total.calls).toFixed(3)}`);
+      print("\nCosts are Claude Code's list-price estimate; with a subscription token they count against plan limits, not a bill.");
     });
   agent.command("authors").description("author memory, strongest relationships first").option("--json")
     .action(async (options: { json?: boolean }) => {

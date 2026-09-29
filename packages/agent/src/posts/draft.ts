@@ -37,5 +37,5 @@ Devolva:
 - post: o texto, ou null se o ângulo não render um post natural (não publicar é melhor que forçar).
 - quality (0..1): sua avaliação honesta de quão bom e natural o post ficou.
 - reason: motivo curto em até 12 palavras.`;
-  return llm.complete(prompt, DraftSchema, DRAFT_JSON_SCHEMA);
+  return llm.complete(prompt, DraftSchema, DRAFT_JSON_SCHEMA, "draft-post");
 }
