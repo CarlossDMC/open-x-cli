@@ -10,11 +10,13 @@ const candidates = [
   item(tweet("21", "dba", "Is Postgres good enough as a job queue?"), "topics"),
   item(tweet("22", "old", "ERP agents", { created_at: new Date(NOW.getTime() - 30 * 3_600_000).toISOString() }), "topics"),
   item(tweet("23", "tiny", "agents", { metrics: { likes: 1, reposts: 0, replies: 0, views: 0 } }), "topics"),
-  item(tweet("24", "friend", "shipping my SaaS alone"), "mentions")
+  item(tweet("24", "friend", "shipping my SaaS alone"), "mentions"),
+  item(tweet("25", "news", "eleição"), "trends")
 ];
 
 const classifyReplies = () => ({ items: [
   { id: "20", relevance: 0.6, value: 0.1, valueKind: "none", conversation: 0.3, reason: "só daria para elogiar" },
+  { id: "25", relevance: 0.1, value: 0, valueKind: "none", conversation: 0.2, reason: "política" },
   { id: "21", relevance: 0.95, value: 0.9, valueKind: "technical", conversation: 0.8, reason: "detalhe técnico sobre fila em Postgres" },
   { id: "24", relevance: 0.8, value: 0.8, valueKind: "question", conversation: 0.9, reason: "pergunta sobre o SaaS dele" }
 ] });
@@ -34,11 +36,12 @@ describe("reply pipeline", () => {
     expect(accepted[0]?.finalScore).toBeCloseTo(0.35 * 0.95 + 0.3 * 0.9 + 0.2 * 0.8 + 0.15 * 0.5 ** (1 / 6));
     const log_ = lines.join("\n");
     expect(log_).toMatch(/reply candidate skipped: .*no value to add \[@fan\/20\]/);
+    expect(log_).toMatch(/reply candidate skipped: .*relevance too low \[@news\/25\]/);
     expect(log_).toMatch(/reply candidate accepted: score 0\.9\d, detalhe técnico sobre fila em Postgres \[@dba\/21\]/);
     expect(log_).toMatch(/reply candidate skipped: .*only generic replies \[@friend\/24\]/);
     expect(x.replied).toEqual([]);
     expect(authors.friend).toMatchObject({ interactionCount: 1 });
-    expect(Object.keys(authors).sort()).toEqual(["dba", "fan", "friend", "old", "tiny"]);
+    expect(Object.keys(authors).sort()).toEqual(["dba", "fan", "friend", "news", "old", "tiny"]);
   });
 
   it("requires explicit send and records the interaction; skip and regenerate work on pending entries", async () => {

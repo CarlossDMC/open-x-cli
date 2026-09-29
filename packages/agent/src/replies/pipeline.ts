@@ -8,7 +8,7 @@ import type { ContentItem, ReplyOpportunity, SourceName } from "../types.js";
 import { suggestReplies } from "./suggest.js";
 
 /** Read order doubles as priority: people who talk to the account first, strangers last. */
-export const REPLY_SOURCES: SourceName[] = ["mentions", "conversations", "watchlist", "topics", "timeline"];
+export const REPLY_SOURCES: SourceName[] = ["mentions", "conversations", "watchlist", "topics", "trends", "timeline"];
 /** Mentions and ongoing conversations qualify regardless of like counts. */
 const ALWAYS_ELIGIBLE: SourceName[] = ["mentions", "conversations"];
 
@@ -64,7 +64,9 @@ export async function runReplyPipeline(deps: ReplyPipelineDeps, collected: Conte
       relationship
     }, rules);
     if (!verdict.accept) {
-      await log.record("reply-skipped", subject(item), entry.valueKind === "none" ? "no value to add" : verdict.reason, verdict.score);
+      // Irrelevant posts are reported as such even when the model also found no value in them.
+      const reason = verdict.reason !== "relevance too low" && entry.valueKind === "none" ? "no value to add" : verdict.reason;
+      await log.record("reply-skipped", subject(item), reason, verdict.score);
       continue;
     }
     ranked.push({ item, entry, verdict });

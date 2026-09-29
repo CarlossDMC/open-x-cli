@@ -82,7 +82,7 @@ const AgentSchema = z.object({
     maxOpportunitiesPerRun: z.number().int().positive().max(10).default(3),
     maxItemsPerRun: z.number().int().positive().max(60).default(30),
     maxAgeHours: z.number().positive().default(24),
-    minLikes: z.number().int().nonnegative().default(5)
+    minLikes: z.number().int().nonnegative().default(20)
   }).strict().default({}),
   scoring: ScoringSchema.default({})
 }).strict();
